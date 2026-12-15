@@ -12,12 +12,23 @@ permissions:
 jobs:
   build-ios-ipa:
     name: Build Standalone Mihon.ipa
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select latest Xcode (Swift 6.2+)
+        run: |
+          ls -d /Applications/Xcode*.app
+          LATEST_XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,9 +50,9 @@ jobs:
           path: |
             ios/Pods
             ~/Library/Caches/CocoaPods
-          key: pods-macos15-${{ hashFiles('ios/Podfile.lock', 'ios/Podfile', 'package-lock.json') }}
+          key: pods-macos26-${{ hashFiles('ios/Podfile.lock', 'ios/Podfile', 'package-lock.json') }}
           restore-keys: |
-            pods-macos15-
+            pods-macos26-
 
       - name: Install CocoaPods
         working-directory: ios
