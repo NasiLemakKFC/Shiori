@@ -8,9 +8,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { getCookieHeader, getDb } from '../src/db';
+import { flushPendingSyncs } from '../src/features/trackers';
 import { VaultAuthModal, useVaultAutoLock } from '../src/features/vault';
 import { setCookieProvider } from '../src/sources';
-import { useSettingsStore, useVaultStore } from '../src/store';
+import {
+  useSettingsStore,
+  useTrackerStore,
+  useVaultStore,
+} from '../src/store';
 import { colors, layout, radii, spacing, typography } from '../src/theme/tokens';
 
 function PrivacyShieldOverlay() {
@@ -41,7 +46,9 @@ function AppShell() {
         await Promise.all([
           useVaultStore.getState().hydrate(),
           useSettingsStore.getState().hydrate(),
+          useTrackerStore.getState().hydrate(),
         ]);
+        void flushPendingSyncs();
       } catch {
         // Store hydrate handles errors gracefully; avoid crashing root boot
       }

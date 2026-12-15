@@ -52,6 +52,7 @@ import {
   getChapters as getStoredChapters,
   getManga as getStoredManga,
   getMangaCategoryIds,
+  getTracksForManga,
   makeMangaKey,
   markChapterRead,
   markPreviousChaptersRead,
@@ -63,6 +64,11 @@ import {
   type UpsertMangaInput,
 } from '../../../src/db';
 import { CloudflareWebViewModal } from '../../../src/features/cloudflare';
+import {
+  syncChapterCompletion,
+  TrackerConnectFlow,
+  TrackerSheet,
+} from '../../../src/features/trackers';
 import { CloudflareRequiredError, getSourceById } from '../../../src/sources';
 import { useLibraryStore, useVaultStore } from '../../../src/store';
 import { colors, layout, radii, spacing } from '../../../src/theme/tokens';
@@ -73,6 +79,7 @@ import type {
   MangaDetails,
   MangaStatus,
 } from '../../../src/types/manga';
+import type { MangaTrackRecord, TrackerId } from '../../../src/types/tracker';
 
 type ChapterSortOrder = 'desc' | 'asc';
 
@@ -529,10 +536,18 @@ export default function MangaDetailScreen() {
   const [libraryModalVisible, setLibraryModalVisible] = useState(false);
   const [libraryModalInitialPrivate, setLibraryModalInitialPrivate] =
     useState(false);
+  const [linkedTracks, setLinkedTracks] = useState<MangaTrackRecord[]>([]);
+  const [trackerSheetVisible, setTrackerSheetVisible] = useState(false);
+  const [trackerSetupVisible, setTrackerSetupVisible] = useState(false);
+  const [activeSetupTracker, setActiveSetupTracker] =
+    useState<TrackerId>('anilist');
   const reopenModalAfterUnlockRef = useRef(false);
   const reopenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const authOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lockedSaveAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const trackerHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
 
@@ -549,6 +564,10 @@ export default function MangaDetailScreen() {
       if (lockedSaveAlertTimerRef.current !== null) {
         clearTimeout(lockedSaveAlertTimerRef.current);
         lockedSaveAlertTimerRef.current = null;
+      }
+      if (trackerHandoffTimerRef.current !== null) {
+        clearTimeout(trackerHandoffTimerRef.current);
+        trackerHandoffTimerRef.current = null;
       }
     };
   }, []);
@@ -583,10 +602,11 @@ export default function MangaDetailScreen() {
   const loadLocalSnapshot = useCallback(async () => {
     if (!sourceId || !mangaId || !mangaKey) return;
     const vaultOpen = useVaultStore.getState().isUnlocked;
-    const [dbManga, dbChapters, dbCategoryIds] = await Promise.all([
+    const [dbManga, dbChapters, dbCategoryIds, dbTracks] = await Promise.all([
       getStoredManga(sourceId, mangaId),
       getStoredChapters(sourceId, mangaId),
       getMangaCategoryIds(mangaKey),
+      getTracksForManga(sourceId, mangaId),
       loadLibrary(false),
       vaultOpen ? loadLibrary(true) : Promise.resolve(),
     ]);
@@ -594,6 +614,7 @@ export default function MangaDetailScreen() {
       setStoredManga(dbManga);
     }
     setAssignedCategoryIds(dbCategoryIds);
+    setLinkedTracks(dbTracks);
     if (dbChapters.length > 0 || liveChaptersRef.current.length > 0) {
       setChapters(mergeChapters(liveChaptersRef.current, dbChapters));
     }
@@ -1079,6 +1100,31 @@ export default function MangaDetailScreen() {
     setActionSheetVisible(false);
   }, []);
 
+  const localHighestChapter = useMemo(() => {
+    let maxRead = 0;
+    for (const ch of chapters) {
+      if (ch.isRead && ch.chapterNumber > maxRead) {
+        maxRead = ch.chapterNumber;
+      }
+    }
+    if (maxRead === 0 && typeof storedManga?.lastReadChapterNumber === 'number') {
+      maxRead = storedManga.lastReadChapterNumber;
+    }
+    return maxRead;
+  }, [chapters, storedManga?.lastReadChapterNumber]);
+
+  const handleRequestConnectTracker = useCallback((trackerId: TrackerId) => {
+    setActiveSetupTracker(trackerId);
+    setTrackerSheetVisible(false);
+    if (trackerHandoffTimerRef.current !== null) {
+      clearTimeout(trackerHandoffTimerRef.current);
+    }
+    trackerHandoffTimerRef.current = setTimeout(() => {
+      trackerHandoffTimerRef.current = null;
+      setTrackerSetupVisible(true);
+    }, 240);
+  }, []);
+
   const handleToggleChapterRead = useCallback(
     async (chapter: Chapter) => {
       if (!sourceId || !mangaId) return;
@@ -1090,6 +1136,11 @@ export default function MangaDetailScreen() {
         ),
       );
       await markChapterRead(sourceId, mangaId, chapter.id, nextRead);
+      if (nextRead && chapter.chapterNumber > 0) {
+        void syncChapterCompletion(sourceId, mangaId, chapter.chapterNumber)
+          .then(() => getTracksForManga(sourceId, mangaId).then(setLinkedTracks))
+          .catch(() => {});
+      }
       await loadLocalSnapshot();
       void Haptics.selectionAsync();
     },
@@ -1106,10 +1157,21 @@ export default function MangaDetailScreen() {
         chapter.chapterNumber,
         true,
       );
+      let maxPrev = 0;
+      for (const ch of chapters) {
+        if (ch.chapterNumber < chapter.chapterNumber && ch.chapterNumber > maxPrev) {
+          maxPrev = ch.chapterNumber;
+        }
+      }
+      if (maxPrev > 0) {
+        void syncChapterCompletion(sourceId, mangaId, maxPrev)
+          .then(() => getTracksForManga(sourceId, mangaId).then(setLinkedTracks))
+          .catch(() => {});
+      }
       await loadLocalSnapshot();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
-    [sourceId, mangaId, loadLocalSnapshot],
+    [sourceId, mangaId, chapters, loadLocalSnapshot],
   );
 
   const handleToggleChapterBookmark = useCallback(
@@ -1392,6 +1454,36 @@ export default function MangaDetailScreen() {
         </AnimatedPressable>
 
         <AnimatedPressable
+          onPress={() => setTrackerSheetVisible(true)}
+          pressScale={0.95}
+          haptic="selection"
+          style={[
+            styles.actionTile,
+            linkedTracks.length > 0 && styles.actionTileActive,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Manage progress trackers"
+        >
+          <Ionicons
+            name={linkedTracks.length > 0 ? 'sync-circle' : 'sync-outline'}
+            size={20}
+            color={
+              linkedTracks.length > 0 ? colors.accent : colors.textSecondary
+            }
+          />
+          <Text
+            style={[
+              styles.actionLabel,
+              linkedTracks.length > 0 && styles.actionLabelActive,
+            ]}
+          >
+            {linkedTracks.length > 0
+              ? `Tracked (${linkedTracks.length})`
+              : 'Track'}
+          </Text>
+        </AnimatedPressable>
+
+        <AnimatedPressable
           onPress={handleOpenWebView}
           pressScale={0.95}
           haptic="selection"
@@ -1407,6 +1499,57 @@ export default function MangaDetailScreen() {
           <Text style={styles.actionLabel}>WebView</Text>
         </AnimatedPressable>
       </View>
+
+      {/* Linked Tracker Status Pills */}
+      {linkedTracks.length > 0 ? (
+        <Animated.View layout={LAYOUT_SPRING} style={styles.trackerPillsWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.trackerPillsRow}
+          >
+            {linkedTracks.map((tr) => {
+              const isMal = tr.trackerId === 'mal';
+              const brandColor = isMal ? '#2E51A2' : '#02A9FF';
+              return (
+                <AnimatedPressable
+                  key={tr.id}
+                  onPress={() => setTrackerSheetVisible(true)}
+                  pressScale={0.95}
+                  haptic="selection"
+                  style={styles.trackerPill}
+                >
+                  <View
+                    style={[
+                      styles.trackerPillDot,
+                      { backgroundColor: brandColor },
+                    ]}
+                  />
+                  <Text style={styles.trackerPillText}>
+                    {isMal ? 'MAL' : 'AniList'} · Ch.{' '}
+                    {Math.floor(tr.lastChapterRead)}
+                    {tr.totalChapters > 0 ? `/${tr.totalChapters}` : ''}
+                  </Text>
+                  {tr.pendingSync ? (
+                    <Ionicons
+                      name="time-outline"
+                      size={12}
+                      color={colors.warning}
+                    />
+                  ) : null}
+                  {tr.isPrivateEntry ? (
+                    <Ionicons
+                      name="eye-off"
+                      size={11}
+                      color={colors.vault}
+                    />
+                  ) : null}
+                </AnimatedPressable>
+              );
+            })}
+          </ScrollView>
+        </Animated.View>
+      ) : null}
 
       {/* Assigned Library Category / Tag Chips (shown when in Library) */}
       {inLibrary ? (
@@ -1908,6 +2051,25 @@ export default function MangaDetailScreen() {
         onRemove={inLibrary ? handleRemoveFromLibrary : undefined}
         onRequestUnlockVault={handleRequestUnlockVault}
         onClose={() => setLibraryModalVisible(false)}
+      />
+
+      <TrackerSheet
+        visible={trackerSheetVisible}
+        sourceId={sourceId}
+        mangaId={mangaId}
+        mangaTitle={displayTitle}
+        mangaIsPrivate={isPrivate}
+        localHighestChapter={localHighestChapter}
+        tracks={linkedTracks}
+        onTracksChanged={setLinkedTracks}
+        onRequestConnectTracker={handleRequestConnectTracker}
+        onClose={() => setTrackerSheetVisible(false)}
+      />
+
+      <TrackerConnectFlow
+        visible={trackerSetupVisible}
+        trackerId={activeSetupTracker}
+        onClose={() => setTrackerSetupVisible(false)}
       />
 
       {source ? (
@@ -2523,5 +2685,34 @@ const styles = StyleSheet.create({
     height: layout.hairline,
     backgroundColor: colors.borderSubtle,
     marginLeft: 62,
+  },
+  trackerPillsWrap: {
+    paddingTop: spacing.sm,
+  },
+  trackerPillsRow: {
+    paddingHorizontal: spacing.lg,
+    gap: spacing.xs + 2,
+    alignItems: 'center',
+  },
+  trackerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  trackerPillDot: {
+    width: 7,
+    height: 7,
+    borderRadius: radii.pill,
+  },
+  trackerPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
 });

@@ -24,10 +24,16 @@ import {
   getSetting,
   setSetting,
 } from '../../src/db';
+import { TrackerConnectFlow } from '../../src/features/trackers';
 import { getAllSources } from '../../src/sources';
-import { useSettingsStore, useVaultStore } from '../../src/store';
+import {
+  useSettingsStore,
+  useTrackerStore,
+  useVaultStore,
+} from '../../src/store';
 import { colors, layout, radii, spacing, typography } from '../../src/theme/tokens';
 import type { ReadingMode } from '../../src/types/manga';
+import type { TrackerId } from '../../src/types/tracker';
 
 const AUTO_NEXT_SETTING_KEY = 'reader.autoNextChapter';
 
@@ -102,10 +108,18 @@ export default function MoreScreen() {
   const readerSettings = useSettingsStore((s) => s.readerSettings);
   const updateReaderSettings = useSettingsStore((s) => s.updateReaderSettings);
 
+  const trackerAccounts = useTrackerStore((s) => s.accounts);
+  const trackerAutoSync = useTrackerStore((s) => s.autoSyncEnabled);
+  const setTrackerAutoSync = useTrackerStore((s) => s.setAutoSyncEnabled);
+  const disconnectTracker = useTrackerStore((s) => s.disconnectTracker);
+
   const [autoNextChapter, setAutoNextChapter] = useState(true);
   const [savedCookieCount, setSavedCookieCount] = useState<number>(0);
   const [categoryModalVisible, setCategoryModalVisible] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
+  const [trackerSetupVisible, setTrackerSetupVisible] = useState(false);
+  const [activeSetupTracker, setActiveSetupTracker] =
+    useState<TrackerId>('anilist');
 
   const accent = isUnlocked ? colors.vault : colors.accent;
 
@@ -587,6 +601,127 @@ export default function MoreScreen() {
           </View>
         </View>
 
+        {/* TRACKING SECTION */}
+        <Text style={styles.sectionLabel}>TRACKING</Text>
+        <View style={styles.card}>
+          {(
+            [
+              {
+                id: 'anilist' as const,
+                name: 'AniList',
+                short: 'AL',
+                brandColor: '#02A9FF',
+                hint: 'Covers manga, manhwa & webtoons · Supports private entries',
+              },
+              {
+                id: 'mal' as const,
+                name: 'MyAnimeList',
+                short: 'MAL',
+                brandColor: '#2E51A2',
+                hint: 'Sync reading progress & scores to your MAL list',
+              },
+            ] as const
+          ).map((service, idx) => {
+            const acc = trackerAccounts[service.id];
+            return (
+              <React.Fragment key={service.id}>
+                {idx > 0 ? <View style={styles.divider} /> : null}
+                <AnimatedPressable
+                  onPress={() => {
+                    if (acc.connected) {
+                      Alert.alert(
+                        `Disconnect ${service.name}?`,
+                        acc.username
+                          ? `Signed in as @${acc.username}. Local links will stay saved if you reconnect later.`
+                          : `Disconnect your ${service.name} account?`,
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Disconnect',
+                            style: 'destructive',
+                            onPress: () => {
+                              void disconnectTracker(service.id);
+                              void Haptics.notificationAsync(
+                                Haptics.NotificationFeedbackType.Warning,
+                              );
+                            },
+                          },
+                        ],
+                      );
+                    } else {
+                      setActiveSetupTracker(service.id);
+                      setTrackerSetupVisible(true);
+                    }
+                  }}
+                  pressScale={0.985}
+                  haptic="selection"
+                  style={styles.row}
+                >
+                  <View
+                    style={[
+                      styles.trackerBadge,
+                      { backgroundColor: service.brandColor },
+                    ]}
+                  >
+                    <Text style={styles.trackerBadgeText}>{service.short}</Text>
+                  </View>
+                  <View style={styles.rowBody}>
+                    <Text style={styles.rowTitle}>{service.name}</Text>
+                    <Text style={styles.rowSubtitle}>
+                      {acc.connected
+                        ? acc.username
+                          ? `Connected as @${acc.username} · Tap to disconnect`
+                          : 'Connected · Tap to disconnect'
+                        : service.hint}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.trackerActionPill,
+                      acc.connected
+                        ? styles.trackerConnectedPill
+                        : { borderColor: service.brandColor },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.trackerActionText,
+                        {
+                          color: acc.connected
+                            ? colors.success
+                            : service.brandColor,
+                        },
+                      ]}
+                    >
+                      {acc.connected ? 'Connected' : 'Connect'}
+                    </Text>
+                  </View>
+                </AnimatedPressable>
+              </React.Fragment>
+            );
+          })}
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>Auto-Sync Progress</Text>
+              <Text style={styles.rowSubtitle}>
+                Update linked trackers automatically when finishing a chapter
+              </Text>
+            </View>
+            <Switch
+              value={trackerAutoSync}
+              onValueChange={(val) => {
+                void Haptics.selectionAsync();
+                void setTrackerAutoSync(val);
+              }}
+              trackColor={{ false: colors.border, true: accent }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+        </View>
+
         {/* STORAGE & SOURCES SECTION */}
         <Text style={styles.sectionLabel}>STORAGE & SOURCES</Text>
         <View style={styles.card}>
@@ -693,6 +828,12 @@ export default function MoreScreen() {
         mode="manage"
         isPrivate={isUnlocked}
         onClose={() => setCategoryModalVisible(false)}
+      />
+
+      <TrackerConnectFlow
+        visible={trackerSetupVisible}
+        trackerId={activeSetupTracker}
+        onClose={() => setTrackerSetupVisible(false)}
       />
     </View>
   );
@@ -843,5 +984,31 @@ const styles = StyleSheet.create({
     ...typography.caption2,
     color: colors.textMuted,
     fontWeight: '500',
+  },
+  trackerBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm + 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trackerBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  trackerActionPill: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+  },
+  trackerConnectedPill: {
+    backgroundColor: colors.successMuted,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+  },
+  trackerActionText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

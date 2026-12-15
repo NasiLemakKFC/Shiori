@@ -26,3 +26,6 @@ export type { SettingsStoreState } from './useSettingsStore';
 
 export { useBrowsePrefsStore } from './useBrowsePrefsStore';
 export type { BrowsePrefsStoreState } from './useBrowsePrefsStore';
+
+export { useTrackerStore } from './useTrackerStore';
+export type { TrackerStoreState } from './useTrackerStore';

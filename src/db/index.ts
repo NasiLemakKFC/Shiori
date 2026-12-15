@@ -75,3 +75,12 @@ export {
 } from './cookieRepo';
 
 export { deleteSetting, getSetting, setSetting } from './settingsRepo';
+
+export {
+  deleteTrack,
+  getPendingSyncTracks,
+  getTrack,
+  getTracksForManga,
+  updateTrackFields,
+  upsertTrack,
+} from './trackerRepo';

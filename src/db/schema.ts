@@ -19,6 +19,7 @@ export const TABLES = {
   READING_HISTORY: 'reading_history',
   SOURCE_COOKIES: 'source_cookies',
   APP_SETTINGS: 'app_settings',
+  MANGA_TRACKERS: 'manga_trackers',
 } as const;
 
 export const PRAGMA_STATEMENTS: readonly string[] = [
@@ -116,6 +117,25 @@ export const CREATE_TABLE_STATEMENTS: readonly string[] = [
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   );`,
+
+  `CREATE TABLE IF NOT EXISTS manga_trackers (
+    id TEXT PRIMARY KEY NOT NULL,
+    manga_id TEXT NOT NULL,
+    tracker_id TEXT NOT NULL,
+    remote_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    remote_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'reading',
+    last_chapter_read REAL NOT NULL DEFAULT 0,
+    total_chapters INTEGER NOT NULL DEFAULT 0,
+    score REAL NOT NULL DEFAULT 0,
+    is_private_entry INTEGER NOT NULL DEFAULT 0,
+    pending_sync INTEGER NOT NULL DEFAULT 0,
+    last_synced_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(manga_id, tracker_id),
+    FOREIGN KEY (manga_id) REFERENCES manga(id) ON DELETE CASCADE
+  );`,
 ];
 
 export const CREATE_INDEX_STATEMENTS: readonly string[] = [
@@ -149,6 +169,13 @@ export const CREATE_INDEX_STATEMENTS: readonly string[] = [
 
   `CREATE INDEX IF NOT EXISTS idx_history_manga_private
    ON reading_history (manga_id, is_private, read_at DESC);`,
+
+  // Tracker links and offline retry queue
+  `CREATE INDEX IF NOT EXISTS idx_manga_trackers_manga
+   ON manga_trackers (manga_id, tracker_id);`,
+
+  `CREATE INDEX IF NOT EXISTS idx_manga_trackers_pending
+   ON manga_trackers (pending_sync);`,
 ];
 
 /**

@@ -26,6 +26,7 @@ import {
   type ReaderChapterChunk,
   type ReaderTintPreset,
 } from '../../../../src/features/reader';
+import { syncChapterCompletion } from '../../../../src/features/trackers';
 import { CloudflareRequiredError, getSourceById } from '../../../../src/sources';
 import {
   useHistoryStore,
@@ -158,6 +159,29 @@ export default function ReaderScreen() {
   chaptersStreamRef.current = chaptersStream;
 
   const activeChapterIdRef = useRef<string>(activeChapterId);
+  const syncedChaptersRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    syncedChaptersRef.current.clear();
+  }, [sourceId, mangaId]);
+
+  const triggerChapterTrackerSync = useCallback(
+    (chapter: ChapterSummary) => {
+      if (!sourceId || !mangaId || chapter.chapterNumber <= 0) {
+        return;
+      }
+      if (syncedChaptersRef.current.has(chapter.id)) {
+        return;
+      }
+      syncedChaptersRef.current.add(chapter.id);
+      void syncChapterCompletion(
+        sourceId,
+        mangaId,
+        chapter.chapterNumber
+      ).catch(() => {});
+    },
+    [sourceId, mangaId]
+  );
   activeChapterIdRef.current = activeChapterId;
 
   const preloadingChapterIdRef = useRef<string | null>(null);
@@ -303,10 +327,14 @@ export default function ReaderScreen() {
         totalPages,
         isPrivate: currentManga?.isPrivate ?? false,
       });
+
+      if (isRead) {
+        triggerChapterTrackerSync(chapter);
+      }
     } catch {
       // Never interrupt reading if background persistence fails transiently
     }
-  }, [sourceId, mangaId]);
+  }, [sourceId, mangaId, triggerChapterTrackerSync]);
 
   // Flush any buffered reading progress when leaving the reader screen
   useEffect(() => {
@@ -728,6 +756,7 @@ export default function ReaderScreen() {
             true
           ).catch(() => {});
         }
+        triggerChapterTrackerSync(prevChunk.chapter);
       }
 
       // 2. Update active chapter state (HUD title, Chapter Drawer highlight, page readout)
@@ -772,7 +801,7 @@ export default function ReaderScreen() {
         }
       })();
     },
-    [sourceId, mangaId]
+    [sourceId, mangaId, triggerChapterTrackerSync]
   );
 
   const handleSelectChapter = useCallback(
@@ -829,7 +858,7 @@ export default function ReaderScreen() {
       setManga((prev) => (prev ? { ...prev, readingMode: mode } : prev));
       void useLibraryStore.getState().setReadingMode(sourceId, mangaId, mode);
     },
-    [sourceId, mangaId]
+    [sourceId, mangaId, triggerChapterTrackerSync]
   );
 
   const handleChangePreloadCount = useCallback((count: PreloadPageCount) => {
