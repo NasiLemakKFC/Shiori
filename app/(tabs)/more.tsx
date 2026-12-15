@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   ScrollView,
@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -24,9 +24,12 @@ import {
   getSetting,
   setSetting,
 } from '../../src/db';
+import { formatDownloadBytes } from '../../src/features/downloads';
+import type { CropBorderMode } from '../../src/features/reader';
 import { TrackerConnectFlow } from '../../src/features/trackers';
 import { getAllSources } from '../../src/sources';
 import {
+  useDownloadStore,
   useSettingsStore,
   useTrackerStore,
   useVaultStore,
@@ -36,6 +39,7 @@ import type { ReadingMode } from '../../src/types/manga';
 import type { TrackerId } from '../../src/types/tracker';
 
 const AUTO_NEXT_SETTING_KEY = 'reader.autoNextChapter';
+const CROP_BORDERS_SETTING_KEY = 'reader.cropBorders';
 
 type TimeoutValue = '0' | '60' | '300';
 type PreloadValue = '3' | '4' | '5';
@@ -66,6 +70,19 @@ const PRELOAD_OPTIONS: readonly SegmentedOption<PreloadValue>[] = [
   { value: '4', label: '4' },
   { value: '5', label: '5' },
 ];
+
+const CROP_BORDER_OPTIONS: readonly SegmentedOption<CropBorderMode>[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'seamless', label: 'Seamless' },
+  { value: 'strong', label: 'Strong' },
+];
+
+function normalizeCropBorderMode(value: unknown): CropBorderMode {
+  if (value === 'off' || value === 'seamless' || value === 'strong') {
+    return value;
+  }
+  return 'seamless';
+}
 
 function normalizeTimeoutValue(seconds: number): TimeoutValue {
   if (seconds === 60) return '60';
@@ -113,7 +130,12 @@ export default function MoreScreen() {
   const setTrackerAutoSync = useTrackerStore((s) => s.setAutoSyncEnabled);
   const disconnectTracker = useTrackerStore((s) => s.disconnectTracker);
 
+  const downloadRecords = useDownloadStore((s) => s.recordsByChapterKey);
+  const getDownloadedGroups = useDownloadStore((s) => s.getDownloadedGroups);
+  const getActiveQueue = useDownloadStore((s) => s.getActiveQueue);
+
   const [autoNextChapter, setAutoNextChapter] = useState(true);
+  const [cropBorders, setCropBorders] = useState<CropBorderMode>('seamless');
   const [savedCookieCount, setSavedCookieCount] = useState<number>(0);
   const [categoryModalVisible, setCategoryModalVisible] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
@@ -122,13 +144,40 @@ export default function MoreScreen() {
     useState<TrackerId>('anilist');
 
   const accent = isUnlocked ? colors.vault : colors.accent;
+  const accentMuted = isUnlocked ? colors.vaultMuted : colors.accentMuted;
+
+  const downloadedGroups = useMemo(
+    () => getDownloadedGroups(isUnlocked),
+    [downloadRecords, getDownloadedGroups, isUnlocked],
+  );
+  const activeDownloadQueue = useMemo(
+    () => getActiveQueue(isUnlocked),
+    [downloadRecords, getActiveQueue, isUnlocked],
+  );
+  const downloadedChapterCount = useMemo(
+    () => downloadedGroups.reduce((sum, group) => sum + group.chapterCount, 0),
+    [downloadedGroups],
+  );
+  const downloadedTotalBytes = useMemo(
+    () => downloadedGroups.reduce((sum, group) => sum + group.totalBytes, 0),
+    [downloadedGroups],
+  );
+  const activeQueueCount = useMemo(
+    () =>
+      activeDownloadQueue.filter(
+        (item) => item.status === 'downloading' || item.status === 'queued',
+      ).length,
+    [activeDownloadQueue],
+  );
 
   const refreshMeta = useCallback(async () => {
-    const [autoNext, cookies] = await Promise.all([
+    const [autoNext, savedCrop, cookies] = await Promise.all([
       getSetting<boolean>(AUTO_NEXT_SETTING_KEY, true),
+      getSetting<string>(CROP_BORDERS_SETTING_KEY, 'seamless'),
       getAllCookies(),
     ]);
     setAutoNextChapter(autoNext);
+    setCropBorders(normalizeCropBorderMode(savedCrop));
     setSavedCookieCount(cookies.length);
   }, []);
 
@@ -199,6 +248,11 @@ export default function MoreScreen() {
     void Haptics.selectionAsync();
     setAutoNextChapter(value);
     void setSetting(AUTO_NEXT_SETTING_KEY, value);
+  };
+
+  const handleChangeCropBorders = (mode: CropBorderMode) => {
+    setCropBorders(mode);
+    void setSetting(CROP_BORDERS_SETTING_KEY, mode);
   };
 
   const handleClearImageCache = () => {
@@ -500,6 +554,26 @@ export default function MoreScreen() {
 
           <View style={styles.divider} />
 
+          {/* Default Crop Borders */}
+          <View style={styles.stackedRow}>
+            <View style={styles.stackedHeader}>
+              <Text style={styles.rowTitle}>Default Crop Borders</Text>
+              <Text style={styles.rowSubtitle}>
+                Seamless hides page-end lines; Strong trims side & edge scan
+                borders
+              </Text>
+            </View>
+            <AnimatedSegmentedControl<CropBorderMode>
+              options={CROP_BORDER_OPTIONS}
+              value={cropBorders}
+              onChange={handleChangeCropBorders}
+              accentColor={accent}
+              size="sm"
+            />
+          </View>
+
+          <View style={styles.divider} />
+
           {/* Preload Pages */}
           <View style={styles.stackedRow}>
             <View style={styles.stackedHeader}>
@@ -725,6 +799,55 @@ export default function MoreScreen() {
         {/* STORAGE & SOURCES SECTION */}
         <Text style={styles.sectionLabel}>STORAGE & SOURCES</Text>
         <View style={styles.card}>
+          <AnimatedPressable
+            onPress={() => router.push('/downloads')}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.row}
+          >
+            <View
+              style={[styles.iconBadge, { backgroundColor: accentMuted }]}
+            >
+              <Ionicons
+                name="cloud-download-outline"
+                size={18}
+                color={accent}
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>
+                {isUnlocked ? 'Private Downloads' : 'Downloads'}
+              </Text>
+              <Text style={styles.rowSubtitle}>
+                {downloadedChapterCount > 0
+                  ? `${downloadedChapterCount} chapter${downloadedChapterCount === 1 ? '' : 's'} · ${formatDownloadBytes(downloadedTotalBytes)}`
+                  : 'No offline chapters downloaded'}
+              </Text>
+            </View>
+            {activeQueueCount > 0 ? (
+              <View
+                style={[
+                  styles.queueBadgePill,
+                  { backgroundColor: accentMuted },
+                ]}
+              >
+                <View
+                  style={[styles.queueBadgeDot, { backgroundColor: accent }]}
+                />
+                <Text style={[styles.queueBadgeText, { color: accent }]}>
+                  {activeQueueCount}
+                </Text>
+              </View>
+            ) : null}
+            <Ionicons
+              name="chevron-forward"
+              size={17}
+              color={colors.textMuted}
+            />
+          </AnimatedPressable>
+
+          <View style={styles.divider} />
+
           <AnimatedPressable
             onPress={() => setCategoryModalVisible(true)}
             pressScale={0.985}
@@ -1010,5 +1133,23 @@ const styles = StyleSheet.create({
   trackerActionText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  queueBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+  },
+  queueBadgeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: radii.pill,
+  },
+  queueBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

@@ -19,9 +19,11 @@ import {
   upsertManga,
 } from '../../../../src/db';
 import { CloudflareWebViewModal } from '../../../../src/features/cloudflare';
+import { getOfflineChapterPages } from '../../../../src/features/downloads';
 import {
   ReaderContainer,
   type ChapterSummary,
+  type CropBorderMode,
   type PreloadPageCount,
   type ReaderChapterChunk,
   type ReaderTintPreset,
@@ -47,6 +49,7 @@ const CONTINUOUS_SCROLL_SETTING_KEY = 'reader.continuousScroll';
 const DIM_LEVEL_SETTING_KEY = 'reader.dimLevel';
 const TINT_PRESET_SETTING_KEY = 'reader.tintPreset';
 const AUTO_SCROLL_SPEED_SETTING_KEY = 'reader.autoScrollSpeed';
+const CROP_BORDERS_SETTING_KEY = 'reader.cropBorders';
 const PROGRESS_DEBOUNCE_MS = 400;
 const PRELOAD_RETRY_COOLDOWN_MS = 15_000;
 
@@ -76,6 +79,10 @@ function isValidTintPreset(value: unknown): value is ReaderTintPreset {
     value === 'sepia' ||
     value === 'blue_filter'
   );
+}
+
+function isValidCropBorderMode(value: unknown): value is CropBorderMode {
+  return value === 'off' || value === 'seamless' || value === 'strong';
 }
 
 function readParam(raw: string | string[] | undefined): string {
@@ -131,6 +138,8 @@ export default function ReaderScreen() {
   const [seedPageIndex, setSeedPageIndex] = useState<number>(routeInitialPage);
 
   const [pages, setPages] = useState<PageImage[]>([]);
+  const [activeHeaders, setActiveHeaders] =
+    useState<Record<string, string>>(imageHeaders);
   const [chaptersStream, setChaptersStream] = useState<ReaderChapterChunk[]>([]);
   const [isLoadingPages, setIsLoadingPages] = useState(true);
   const [isLoadingNextChapter, setIsLoadingNextChapter] = useState(false);
@@ -142,6 +151,7 @@ export default function ReaderScreen() {
   const [tintPreset, setTintPreset] = useState<ReaderTintPreset>('none');
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState(3);
+  const [cropBorders, setCropBorders] = useState<CropBorderMode>('seamless');
 
   const [cfModalVisible, setCfModalVisible] = useState(false);
   const [cfChallengeUrl, setCfChallengeUrl] = useState('');
@@ -199,6 +209,7 @@ export default function ReaderScreen() {
       getSetting<number>(DIM_LEVEL_SETTING_KEY, 0),
       getSetting<string>(TINT_PRESET_SETTING_KEY, 'none'),
       getSetting<number>(AUTO_SCROLL_SPEED_SETTING_KEY, 3),
+      getSetting<string>(CROP_BORDERS_SETTING_KEY, 'seamless'),
     ]).then(
       ([
         savedAutoNext,
@@ -206,6 +217,7 @@ export default function ReaderScreen() {
         savedDim,
         savedTint,
         savedAutoScrollSpeed,
+        savedCropBorders,
       ]) => {
         if (!active) return;
         setAutoNextChapter(Boolean(savedAutoNext));
@@ -221,6 +233,11 @@ export default function ReaderScreen() {
             Number.isFinite(savedAutoScrollSpeed)
             ? Math.max(1, Math.min(10, Math.round(savedAutoScrollSpeed)))
             : 3
+        );
+        setCropBorders(
+          isValidCropBorderMode(savedCropBorders)
+            ? savedCropBorders
+            : 'seamless'
         );
       }
     );
@@ -425,15 +442,47 @@ export default function ReaderScreen() {
     };
   }, [source, sourceId, mangaId, routeChapterId]);
 
-  // Fetch pages for the active chapter
-  const loadChapterPages = useCallback(
-    async (targetChapterId: string, initialPage: number) => {
-      if (!source) {
-        setErrorMessage(`Unknown source "${sourceId}".`);
-        setIsLoadingPages(false);
-        return;
+  // Offline-first chapter page resolver: checks local downloaded files before any network call
+  const resolveChapterPages = useCallback(
+    async (
+      targetChapterId: string
+    ): Promise<{
+      pages: PageImage[];
+      headers: Record<string, string>;
+      isOffline: boolean;
+    }> => {
+      if (sourceId && mangaId) {
+        const offlinePages = await getOfflineChapterPages(
+          sourceId,
+          mangaId,
+          targetChapterId
+        );
+        if (offlinePages && offlinePages.length > 0) {
+          return {
+            pages: offlinePages,
+            headers: {},
+            isOffline: true,
+          };
+        }
       }
 
+      if (!source) {
+        throw new Error(`Unknown source "${sourceId}".`);
+      }
+
+      const livePages = await source.getPageList(targetChapterId);
+      return {
+        pages: livePages,
+        headers: imageHeaders,
+        isOffline: false,
+      };
+    },
+    [source, sourceId, mangaId, imageHeaders]
+  );
+
+  // Fetch pages for the active chapter (offline-first)
+  const loadChapterPages = useCallback(
+    async (targetChapterId: string, initialPage: number) => {
       const seq = ++fetchSeqRef.current;
       preloadingChapterIdRef.current = null;
       setIsPreloadingNextChapter(false);
@@ -443,35 +492,36 @@ export default function ReaderScreen() {
       setChaptersStream([]);
 
       try {
-        const fetchedPages = await source.getPageList(targetChapterId);
+        const resolved = await resolveChapterPages(targetChapterId);
         if (seq !== fetchSeqRef.current) return;
 
         const summary = resolveChapterSummary(
           targetChapterId,
           chaptersRef.current
         );
-        setPages(fetchedPages);
+        setPages(resolved.pages);
+        setActiveHeaders(resolved.headers);
         setChaptersStream(
-          fetchedPages.length > 0
+          resolved.pages.length > 0
             ? [
                 {
                   chapter: summary,
-                  pages: fetchedPages,
-                  headers: imageHeaders,
+                  pages: resolved.pages,
+                  headers: resolved.headers,
                 },
               ]
             : []
         );
         setSeedPageIndex(
-          fetchedPages.length > 0
-            ? Math.max(0, Math.min(fetchedPages.length - 1, initialPage))
+          resolved.pages.length > 0
+            ? Math.max(0, Math.min(resolved.pages.length - 1, initialPage))
             : 0
         );
         setErrorMessage(null);
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
 
-        if (err instanceof CloudflareRequiredError) {
+        if (err instanceof CloudflareRequiredError && source) {
           setCfChallengeUrl(err.challengeUrl || source.baseUrl);
           setCfModalVisible(true);
           pendingRetryRef.current = () => {
@@ -493,7 +543,7 @@ export default function ReaderScreen() {
         }
       }
     },
-    [source, sourceId, imageHeaders]
+    [source, resolveChapterPages]
   );
 
   // Initial chapter page load
@@ -508,7 +558,7 @@ export default function ReaderScreen() {
   // Seamless in-place chapter transition (no jarring route pop/push)
   const transitionToChapter = useCallback(
     async (target: ChapterSummary, markCurrentAsRead: boolean) => {
-      if (!source || isTransitioningRef.current) {
+      if (isTransitioningRef.current) {
         return;
       }
 
@@ -536,34 +586,41 @@ export default function ReaderScreen() {
       const seq = ++fetchSeqRef.current;
 
       try {
-        const nextPages = await source.getPageList(target.id);
+        const resolved = await resolveChapterPages(target.id);
         if (seq !== fetchSeqRef.current) return;
 
         activeChapterIdRef.current = target.id;
         activeChapterRef.current = target;
         setActiveChapterId(target.id);
         setSeedPageIndex(0);
-        setPages(nextPages);
+        setPages(resolved.pages);
+        setActiveHeaders(resolved.headers);
         setChaptersStream(
-          nextPages.length > 0
-            ? [{ chapter: target, pages: nextPages, headers: imageHeaders }]
+          resolved.pages.length > 0
+            ? [
+                {
+                  chapter: target,
+                  pages: resolved.pages,
+                  headers: resolved.headers,
+                },
+              ]
             : []
         );
         setErrorMessage(null);
 
         // Immediately queue page 0 progress for the newly entered chapter
-        if (nextPages.length > 0) {
+        if (resolved.pages.length > 0) {
           pendingProgressRef.current = {
             chapter: target,
             pageIndex: 0,
-            totalPages: nextPages.length,
+            totalPages: resolved.pages.length,
           };
           void flushProgress(false);
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
 
-        if (err instanceof CloudflareRequiredError) {
+        if (err instanceof CloudflareRequiredError && source) {
           setCfChallengeUrl(err.challengeUrl || source.baseUrl);
           setCfModalVisible(true);
           pendingRetryRef.current = () => {
@@ -588,12 +645,12 @@ export default function ReaderScreen() {
         setIsLoadingNextChapter(false);
       }
     },
-    [source, pages.length, imageHeaders, flushProgress]
+    [source, pages.length, resolveChapterPages, flushProgress]
   );
 
-  // Continuous Webtoon Stream: preload next non-locked chapter & prefetch first 3-5 images
+  // Continuous Webtoon Stream: preload next non-locked chapter (offline-first, zero network for downloaded chapters)
   const handlePreloadNextChapter = useCallback(() => {
-    if (!source || isTransitioningRef.current) {
+    if (isTransitioningRef.current) {
       return;
     }
 
@@ -633,11 +690,11 @@ export default function ReaderScreen() {
 
     void (async () => {
       try {
-        const nextPages = await source.getPageList(candidate.id);
+        const resolved = await resolveChapterPages(candidate.id);
         if (seq !== fetchSeqRef.current) {
           return;
         }
-        if (nextPages.length === 0) {
+        if (resolved.pages.length === 0) {
           preloadCooldownRef.current.set(
             candidate.id,
             Date.now() + PRELOAD_RETRY_COOLDOWN_MS
@@ -645,23 +702,25 @@ export default function ReaderScreen() {
           return;
         }
 
-        const prefetchCount = Math.max(
-          3,
-          Math.min(5, readerSettings.preloadAhead || 4)
-        );
-        const prefetchUrls = nextPages
-          .slice(0, prefetchCount)
-          .map((p) => p.imageUrl)
-          .filter((uri): uri is string => Boolean(uri));
+        if (!resolved.isOffline) {
+          const prefetchCount = Math.max(
+            3,
+            Math.min(5, readerSettings.preloadAhead || 4)
+          );
+          const prefetchUrls = resolved.pages
+            .slice(0, prefetchCount)
+            .map((p) => p.imageUrl)
+            .filter((uri): uri is string => Boolean(uri));
 
-        if (prefetchUrls.length > 0) {
-          const hasHeaders = Object.keys(imageHeaders).length > 0;
-          void Image.prefetch(
-            prefetchUrls,
-            hasHeaders
-              ? { cachePolicy: 'memory-disk', headers: imageHeaders }
-              : { cachePolicy: 'memory-disk' }
-          ).catch(() => {});
+          if (prefetchUrls.length > 0) {
+            const hasHeaders = Object.keys(resolved.headers).length > 0;
+            void Image.prefetch(
+              prefetchUrls,
+              hasHeaders
+                ? { cachePolicy: 'memory-disk', headers: resolved.headers }
+                : { cachePolicy: 'memory-disk' }
+            ).catch(() => {});
+          }
         }
 
         const nextSummary: ChapterSummary = {
@@ -678,8 +737,8 @@ export default function ReaderScreen() {
             ...prev,
             {
               chapter: nextSummary,
-              pages: nextPages,
-              headers: imageHeaders,
+              pages: resolved.pages,
+              headers: resolved.headers,
             },
           ];
         });
@@ -691,7 +750,7 @@ export default function ReaderScreen() {
           candidate.id,
           Date.now() + PRELOAD_RETRY_COOLDOWN_MS
         );
-        if (err instanceof CloudflareRequiredError) {
+        if (err instanceof CloudflareRequiredError && source) {
           // Silently queue retry without interrupting active reading
           setCfChallengeUrl(err.challengeUrl || source.baseUrl);
           pendingRetryRef.current = () => {
@@ -706,7 +765,7 @@ export default function ReaderScreen() {
         }
       }
     })();
-  }, [source, playableChaptersAsc, readerSettings.preloadAhead, imageHeaders]);
+  }, [source, playableChaptersAsc, readerSettings.preloadAhead, resolveChapterPages]);
 
   // Continuous Webtoon Stream: track active chapter transitions across dividers
   const handleActiveChapterChange = useCallback(
@@ -767,6 +826,7 @@ export default function ReaderScreen() {
       const nextChunk = nextIdx !== -1 ? stream[nextIdx] : undefined;
       if (nextChunk) {
         setPages([...nextChunk.pages]);
+        setActiveHeaders(nextChunk.headers ?? {});
       }
 
       // 3. Record progress for newly entered chapter immediately (preserving Private Vault isolation)
@@ -858,7 +918,7 @@ export default function ReaderScreen() {
       setManga((prev) => (prev ? { ...prev, readingMode: mode } : prev));
       void useLibraryStore.getState().setReadingMode(sourceId, mangaId, mode);
     },
-    [sourceId, mangaId, triggerChapterTrackerSync]
+    [sourceId, mangaId]
   );
 
   const handleChangePreloadCount = useCallback((count: PreloadPageCount) => {
@@ -908,6 +968,11 @@ export default function ReaderScreen() {
     const clamped = Math.max(1, Math.min(10, Math.round(speed)));
     setAutoScrollSpeed(clamped);
     void setSetting(AUTO_SCROLL_SPEED_SETTING_KEY, clamped);
+  }, []);
+
+  const handleChangeCropBorders = useCallback((mode: CropBorderMode) => {
+    setCropBorders(mode);
+    void setSetting(CROP_BORDERS_SETTING_KEY, mode);
   }, []);
 
   const handleCookiesCaptured = useCallback(
@@ -1006,7 +1071,7 @@ export default function ReaderScreen() {
         mangaTitle={manga?.title || mangaId}
         chapter={activeChapter}
         pages={pages}
-        headers={imageHeaders}
+        headers={activeHeaders}
         initialPageIndex={seedPageIndex}
         readingMode={effectiveReadingMode}
         preloadCount={readerSettings.preloadAhead}
@@ -1019,6 +1084,7 @@ export default function ReaderScreen() {
         tintPreset={tintPreset}
         autoScrollEnabled={autoScrollEnabled}
         autoScrollSpeed={autoScrollSpeed}
+        cropBorders={cropBorders}
         showPageNumber={readerSettings.showPageNumber}
         tapZonesEnabled={readerSettings.tapZonesEnabled}
         backgroundColor={readerSettings.backgroundColor}
@@ -1051,6 +1117,7 @@ export default function ReaderScreen() {
         onChangeTintPreset={handleChangeTintPreset}
         onChangeAutoScrollEnabled={handleChangeAutoScrollEnabled}
         onChangeAutoScrollSpeed={handleChangeAutoScrollSpeed}
+        onChangeCropBorders={handleChangeCropBorders}
       />
 
       {source ? (

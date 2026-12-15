@@ -12,6 +12,7 @@ import { flushPendingSyncs } from '../src/features/trackers';
 import { VaultAuthModal, useVaultAutoLock } from '../src/features/vault';
 import { setCookieProvider } from '../src/sources';
 import {
+  useDownloadStore,
   useSettingsStore,
   useTrackerStore,
   useVaultStore,
@@ -47,6 +48,7 @@ function AppShell() {
           useVaultStore.getState().hydrate(),
           useSettingsStore.getState().hydrate(),
           useTrackerStore.getState().hydrate(),
+          useDownloadStore.getState().hydrate(),
         ]);
         void flushPendingSyncs();
       } catch {
@@ -78,6 +80,7 @@ function AppShell() {
           name="manga/[sourceId]/[mangaId]"
           options={{ headerShown: false }}
         />
+        <Stack.Screen name="downloads" options={{ headerShown: false }} />
         <Stack.Screen
           name="reader/[sourceId]/[mangaId]/[chapterId]"
           options={{

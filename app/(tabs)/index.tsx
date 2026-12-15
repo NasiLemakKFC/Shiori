@@ -35,7 +35,7 @@ import {
 } from '../../src/components';
 import { getResumeChapter } from '../../src/db';
 import { getSourceById } from '../../src/sources';
-import { useLibraryStore, useVaultStore } from '../../src/store';
+import { useDownloadStore, useLibraryStore, useVaultStore } from '../../src/store';
 import { colors, layout, radii, spacing, typography } from '../../src/theme/tokens';
 import type { LibraryManga } from '../../src/types/manga';
 
@@ -97,6 +97,12 @@ export default function LibraryScreen() {
   );
   const resetLibraryFilters = useLibraryStore((s) => s.resetLibraryFilters);
 
+  const downloadRecords = useDownloadStore((s) => s.recordsByChapterKey);
+  const getDownloadedCountForManga = useDownloadStore(
+    (s) => s.getDownloadedCountForManga,
+  );
+  const getActiveQueue = useDownloadStore((s) => s.getActiveQueue);
+
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [displaySheetVisible, setDisplaySheetVisible] = useState(false);
@@ -135,8 +141,21 @@ export default function LibraryScreen() {
   const activeColumns = isListMode ? 1 : displaySettings.gridColumns;
   const hasDisplayFilters =
     displaySettings.filterUnreadOnly ||
+    displaySettings.filterDownloadedOnly ||
     displaySettings.filterStatus !== 'all' ||
     displaySettings.filterSourceId !== null;
+
+  const activeDownloadQueue = useMemo(
+    () => getActiveQueue(isUnlocked),
+    [downloadRecords, getActiveQueue, isUnlocked],
+  );
+  const activeQueueCount = useMemo(
+    () =>
+      activeDownloadQueue.filter(
+        (item) => item.status === 'downloading' || item.status === 'queued',
+      ).length,
+    [activeDownloadQueue],
+  );
 
   const cardWidth = useMemo(() => {
     const cols = displaySettings.gridColumns;
@@ -184,6 +203,12 @@ export default function LibraryScreen() {
         return false;
       }
       if (
+        displaySettings.filterDownloadedOnly &&
+        getDownloadedCountForManga(item.sourceId, item.sourceMangaId) <= 0
+      ) {
+        return false;
+      }
+      if (
         displaySettings.filterStatus !== 'all' &&
         item.status !== displaySettings.filterStatus
       ) {
@@ -225,10 +250,13 @@ export default function LibraryScreen() {
     currentCategoryId,
     searchQuery,
     displaySettings.filterUnreadOnly,
+    displaySettings.filterDownloadedOnly,
     displaySettings.filterStatus,
     displaySettings.filterSourceId,
     displaySettings.sortBy,
     displaySettings.sortAsc,
+    downloadRecords,
+    getDownloadedCountForManga,
   ]);
 
   const handleRefresh = useCallback(async () => {
@@ -385,6 +413,10 @@ export default function LibraryScreen() {
   const renderMangaItem = useCallback(
     ({ item }: { item: LibraryManga }) => {
       const source = getSourceById(item.sourceId);
+      const downloadedCount = getDownloadedCountForManga(
+        item.sourceId,
+        item.sourceMangaId,
+      );
 
       if (isListMode) {
         const headers = item.coverUrl
@@ -445,6 +477,14 @@ export default function LibraryScreen() {
             </View>
 
             <View style={styles.listTrailing}>
+              {displaySettings.showDownloadedBadge && downloadedCount > 0 ? (
+                <View style={styles.listDownloadedBadge}>
+                  <Text style={styles.listDownloadedText}>
+                    {downloadedCount > 999 ? '999+' : downloadedCount}
+                  </Text>
+                </View>
+              ) : null}
+
               {item.unreadCount > 0 ? (
                 <View
                   style={[
@@ -498,6 +538,8 @@ export default function LibraryScreen() {
           sourceId={item.sourceId}
           sourceName={source?.name}
           unreadCount={item.unreadCount}
+          downloadedCount={downloadedCount}
+          showDownloadedBadge={displaySettings.showDownloadedBadge}
           isPrivate={item.isPrivate}
           showPrivateBadge={isUnlocked}
           showSourceBadge={displaySettings.showSourceBadge}
@@ -513,8 +555,11 @@ export default function LibraryScreen() {
       accent,
       accentMuted,
       cardWidth,
+      displaySettings.showDownloadedBadge,
       displaySettings.showQuickResume,
       displaySettings.showSourceBadge,
+      downloadRecords,
+      getDownloadedCountForManga,
       handleLongPressManga,
       handleOpenManga,
       handleQuickResume,
@@ -565,6 +610,37 @@ export default function LibraryScreen() {
         </View>
 
         <View style={styles.headerActions}>
+          {/* Downloads & Queue button */}
+          <AnimatedPressable
+            onPress={() => router.push('/downloads')}
+            pressScale={0.93}
+            haptic="selection"
+            hitSlop={layout.hitSlop}
+            style={[
+              styles.iconBtn,
+              activeQueueCount > 0 && { backgroundColor: accentMuted },
+            ]}
+            accessibilityLabel="Open downloads"
+          >
+            <Ionicons
+              name="cloud-download-outline"
+              size={19}
+              color={activeQueueCount > 0 ? accent : colors.textSecondary}
+            />
+            {activeQueueCount > 0 ? (
+              <View
+                style={[
+                  styles.downloadActiveBadge,
+                  { backgroundColor: accent },
+                ]}
+              >
+                <Text style={styles.downloadActiveBadgeText}>
+                  {activeQueueCount > 9 ? '9+' : activeQueueCount}
+                </Text>
+              </View>
+            ) : null}
+          </AnimatedPressable>
+
           {/* Display & Filter sheet button */}
           <AnimatedPressable
             onPress={() => setDisplaySheetVisible(true)}
@@ -1096,6 +1172,25 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: radii.pill,
   },
+  downloadActiveBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 3.5,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: colors.canvas,
+  },
+  downloadActiveBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: colors.textOnAccent,
+    fontVariant: ['tabular-nums'],
+  },
   eyeBtnUnlocked: {
     width: 36,
     height: 36,
@@ -1267,6 +1362,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#FFFFFF',
+    fontVariant: ['tabular-nums'],
+  },
+  listDownloadedBadge: {
+    minWidth: 24,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: radii.pill,
+    backgroundColor: colors.downloadedBadgeBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listDownloadedText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.downloadedBadgeText,
     fontVariant: ['tabular-nums'],
   },
   listPlayBtn: {

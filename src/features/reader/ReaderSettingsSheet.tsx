@@ -13,6 +13,7 @@ import {
 import type { ReadingMode } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 import type { ReaderTintPreset } from './ReaderOverlay';
+import type { CropBorderMode } from './WebtoonReader';
 
 export type PreloadPageCount = 3 | 4 | 5;
 
@@ -41,6 +42,8 @@ export interface ReaderSettingsSheetProps {
   autoScrollEnabled?: boolean;
   /** Webtoon auto-scroll speed 1..10 (defaults to 3) */
   autoScrollSpeed?: number;
+  /** Border crop & seamless webtoon stitch mode (defaults to 'seamless') */
+  cropBorders?: CropBorderMode;
   onClose: () => void;
   onChangeReadingMode: (mode: ReadingMode) => void;
   onChangePreloadCount: (count: PreloadPageCount) => void;
@@ -52,6 +55,7 @@ export interface ReaderSettingsSheetProps {
   onChangeTintPreset?: (preset: ReaderTintPreset) => void;
   onChangeAutoScrollEnabled?: (enabled: boolean) => void;
   onChangeAutoScrollSpeed?: (speed: number) => void;
+  onChangeCropBorders?: (mode: CropBorderMode) => void;
 }
 
 const READING_MODE_OPTIONS: readonly SegmentedOption<ReadingMode>[] = [
@@ -88,6 +92,12 @@ const TINT_PRESET_OPTIONS: readonly SegmentedOption<ReaderTintPreset>[] = [
   { value: 'blue_filter', label: 'Blue' },
 ];
 
+const CROP_BORDER_OPTIONS: readonly SegmentedOption<CropBorderMode>[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'seamless', label: 'Seamless' },
+  { value: 'strong', label: 'Strong' },
+];
+
 function dimLevelToPresetKey(dimLevel: number): DimPresetKey {
   const pct = Math.round(Math.max(0, Math.min(0.75, dimLevel)) * 100);
   if (pct < 10) return '0';
@@ -109,6 +119,7 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
   tintPreset = 'none',
   autoScrollEnabled = false,
   autoScrollSpeed = 3,
+  cropBorders = 'seamless',
   onClose,
   onChangeReadingMode,
   onChangePreloadCount,
@@ -120,6 +131,7 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
   onChangeTintPreset,
   onChangeAutoScrollEnabled,
   onChangeAutoScrollSpeed,
+  onChangeCropBorders,
 }) => {
   const normalizedPreload: PreloadPageCount =
     preloadCount <= 3 ? 3 : preloadCount >= 5 ? 5 : 4;
@@ -173,6 +185,16 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
       onChangeTintPreset?.(preset);
     },
     [tintPreset, onChangeTintPreset],
+  );
+
+  const handleSelectCropBorders = useCallback(
+    (mode: CropBorderMode) => {
+      if (mode === cropBorders) {
+        return;
+      }
+      onChangeCropBorders?.(mode);
+    },
+    [cropBorders, onChangeCropBorders],
   );
 
   const handleToggleContinuousScroll = useCallback(
@@ -276,6 +298,31 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
               accentColor={colors.accent}
               size="md"
             />
+          </View>
+
+          {/* Crop Borders Segmented Control */}
+          <View style={styles.section}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionLabelInline}>CROP BORDERS</Text>
+              <Text style={styles.sectionHint}>
+                {cropBorders === 'off'
+                  ? 'Off'
+                  : cropBorders === 'strong'
+                    ? 'Edge + side trim'
+                    : 'No page lines'}
+              </Text>
+            </View>
+            <AnimatedSegmentedControl<CropBorderMode>
+              options={CROP_BORDER_OPTIONS}
+              value={cropBorders}
+              onChange={handleSelectCropBorders}
+              accentColor={colors.accent}
+              size="sm"
+            />
+            <Text style={styles.sectionDescription}>
+              Seamless hides page-end lines; Strong trims side &amp; edge scan
+              borders.
+            </Text>
           </View>
 
           {/* Extra Dim Presets (AMOLED Night Reading) */}
@@ -549,6 +596,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.accent,
     fontWeight: '500',
+  },
+  sectionDescription: {
+    fontSize: 12,
+    color: colors.textTertiary,
+    marginTop: spacing.xs + 2,
+    lineHeight: 16,
   },
   switchesCard: {
     backgroundColor: colors.card,

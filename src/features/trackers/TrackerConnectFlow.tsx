@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useTrackerStore } from '../../store/useTrackerStore';
 import type { TrackerId } from '../../types/tracker';
 import { TrackerAuthWebViewModal } from './TrackerAuthWebViewModal';
 import {
+  type MalSafariSession,
   type OAuthLaunchParams,
   TrackerSetupModal,
 } from './TrackerSetupModal';
@@ -19,9 +20,9 @@ export interface TrackerConnectFlowProps {
 const MODAL_HANDOFF_DELAY_MS = 240;
 
 /**
- * Coordinates the two-stage iOS-safe OAuth flow (`TrackerSetupModal` -> 240ms
- * dismissal -> `TrackerAuthWebViewModal` -> token exchange) without concurrent
- * native `<Modal>` collisions.
+ * Coordinates the iOS-safe OAuth flow (`TrackerSetupModal` <-> 240ms
+ * dismissal <-> `TrackerAuthWebViewModal` / Safari fallback -> token exchange)
+ * without concurrent native `<Modal>` collisions.
  */
 export function TrackerConnectFlow({
   visible,
@@ -34,6 +35,11 @@ export function TrackerConnectFlow({
 
   const [oauthLaunch, setOauthLaunch] = useState<OAuthLaunchParams | null>(null);
   const [webViewVisible, setWebViewVisible] = useState(false);
+  const [safariResumeVisible, setSafariResumeVisible] = useState(false);
+  const [safariResumeTrackerId, setSafariResumeTrackerId] =
+    useState<TrackerId | null>(null);
+  const [safariMalSession, setSafariMalSession] =
+    useState<MalSafariSession | null>(null);
   const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -45,6 +51,14 @@ export function TrackerConnectFlow({
     };
   }, []);
 
+  useEffect(() => {
+    if (visible) {
+      setSafariResumeVisible(false);
+      setSafariResumeTrackerId(null);
+      setSafariMalSession(null);
+    }
+  }, [visible]);
+
   const clearHandoffTimer = useCallback(() => {
     if (handoffTimerRef.current !== null) {
       clearTimeout(handoffTimerRef.current);
@@ -52,9 +66,19 @@ export function TrackerConnectFlow({
     }
   }, []);
 
+  const handleSetupClose = useCallback(() => {
+    setSafariResumeVisible(false);
+    setSafariResumeTrackerId(null);
+    setSafariMalSession(null);
+    onClose();
+  }, [onClose]);
+
   const handleLaunchOAuth = useCallback(
     (params: OAuthLaunchParams) => {
       clearHandoffTimer();
+      setSafariResumeVisible(false);
+      setSafariResumeTrackerId(null);
+      setSafariMalSession(null);
       setOauthLaunch(params);
       onClose();
       handoffTimerRef.current = setTimeout(() => {
@@ -66,9 +90,38 @@ export function TrackerConnectFlow({
   );
 
   const handleWebViewClose = useCallback(() => {
+    clearHandoffTimer();
     setWebViewVisible(false);
     setOauthLaunch(null);
-  }, []);
+  }, [clearHandoffTimer]);
+
+  const handleOpenInSafariFromWebView = useCallback(() => {
+    const launch = oauthLaunch;
+    clearHandoffTimer();
+    setWebViewVisible(false);
+    setOauthLaunch(null);
+
+    if (!launch) return;
+
+    void Linking.openURL(launch.authorizeUrl).catch(() => {
+      Alert.alert('Cannot Open Safari', launch.authorizeUrl);
+    });
+
+    const nextMalSession: MalSafariSession | null =
+      launch.trackerId === 'mal' && launch.codeVerifier
+        ? {
+            codeVerifier: launch.codeVerifier,
+            state: launch.state,
+          }
+        : null;
+
+    handoffTimerRef.current = setTimeout(() => {
+      handoffTimerRef.current = null;
+      setSafariResumeTrackerId(launch.trackerId);
+      setSafariMalSession(nextMalSession);
+      setSafariResumeVisible(true);
+    }, MODAL_HANDOFF_DELAY_MS);
+  }, [clearHandoffTimer, oauthLaunch]);
 
   const handleMalCode = useCallback(
     (code: string) => {
@@ -154,14 +207,21 @@ export function TrackerConnectFlow({
     Alert.alert('Sign-In Error', message);
   }, []);
 
+  const effectiveSetupVisible = visible || safariResumeVisible;
+  const effectiveSetupTrackerId =
+    safariResumeVisible && safariResumeTrackerId
+      ? safariResumeTrackerId
+      : trackerId;
+
   return (
     <>
       <TrackerSetupModal
-        visible={visible}
-        trackerId={trackerId}
+        visible={effectiveSetupVisible}
+        trackerId={effectiveSetupTrackerId}
+        initialMalSafariSession={safariResumeVisible ? safariMalSession : null}
         onLaunchOAuth={handleLaunchOAuth}
-        onSuccess={() => onConnected?.(trackerId)}
-        onClose={onClose}
+        onSuccess={() => onConnected?.(effectiveSetupTrackerId)}
+        onClose={handleSetupClose}
       />
 
       <TrackerAuthWebViewModal
@@ -171,6 +231,7 @@ export function TrackerConnectFlow({
         expectedState={oauthLaunch?.state}
         onMalCode={handleMalCode}
         onAnilistToken={handleAnilistToken}
+        onOpenInSafari={handleOpenInSafariFromWebView}
         onError={handleWebViewError}
         onClose={handleWebViewClose}
       />

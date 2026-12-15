@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -16,6 +18,7 @@ import {
   type WebViewNavigation,
 } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
+import { MOBILE_USER_AGENT } from '../../sources/http';
 import { colors, layout, radii, spacing, typography } from '../../theme/tokens';
 import type { TrackerId } from '../../types/tracker';
 import { ANILIST_CALLBACK_URI, ANILIST_REDIRECT_URI } from './anilistClient';
@@ -28,6 +31,7 @@ export interface TrackerAuthWebViewModalProps {
   expectedState?: string;
   onMalCode: (code: string) => void;
   onAnilistToken: (accessToken: string) => void;
+  onOpenInSafari?: () => void;
   onError: (message: string) => void;
   onClose: () => void;
 }
@@ -82,6 +86,7 @@ export function TrackerAuthWebViewModal({
   expectedState,
   onMalCode,
   onAnilistToken,
+  onOpenInSafari,
   onError,
   onClose,
 }: TrackerAuthWebViewModalProps) {
@@ -206,6 +211,17 @@ export function TrackerAuthWebViewModal({
     [onAnilistToken],
   );
 
+  const handleOpenInSafari = useCallback(() => {
+    if (onOpenInSafari) {
+      onOpenInSafari();
+      return;
+    }
+    if (!authorizeUrl) return;
+    void Linking.openURL(authorizeUrl).catch(() => {
+      Alert.alert('Cannot Open Safari', authorizeUrl);
+    });
+  }, [authorizeUrl, onOpenInSafari]);
+
   const trackerLabel = trackerId === 'mal' ? 'MyAnimeList' : 'AniList';
   const brandColor = trackerId === 'mal' ? '#2E51A2' : '#02A9FF';
 
@@ -235,15 +251,28 @@ export function TrackerAuthWebViewModal({
             </Text>
           </View>
 
-          <Pressable
-            onPress={() => webViewRef.current?.reload()}
-            hitSlop={layout.hitSlop}
-            style={styles.headerBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Reload"
-          >
-            <Ionicons name="refresh" size={19} color={colors.textSecondary} />
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={handleOpenInSafari}
+              hitSlop={layout.hitSlop}
+              style={styles.safariHeaderBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Open in Safari"
+            >
+              <Ionicons name="compass-outline" size={18} color={colors.accent} />
+              <Text style={styles.safariHeaderBtnText}>Safari</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => webViewRef.current?.reload()}
+              hitSlop={layout.hitSlop}
+              style={styles.headerBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Reload"
+            >
+              <Ionicons name="refresh" size={19} color={colors.textSecondary} />
+            </Pressable>
+          </View>
         </View>
 
         {isLoading ? (
@@ -267,6 +296,7 @@ export function TrackerAuthWebViewModal({
             <WebView<{}>
               ref={webViewRef}
               source={{ uri: authorizeUrl }}
+              userAgent={MOBILE_USER_AGENT}
               style={styles.webView}
               javaScriptEnabled
               domStorageEnabled
@@ -290,6 +320,22 @@ export function TrackerAuthWebViewModal({
             />
           ) : null}
         </View>
+
+        <Pressable
+          onPress={handleOpenInSafari}
+          style={styles.footerTip}
+          accessibilityRole="button"
+          accessibilityLabel="Open in Safari"
+        >
+          <Ionicons
+            name="compass-outline"
+            size={14}
+            color={colors.textSecondary}
+          />
+          <Text style={styles.footerTipText}>
+            Stuck on Cloudflare? Tap Safari icon above to sign in using Safari.
+          </Text>
+        </Pressable>
       </SafeAreaView>
     </Modal>
   );
@@ -315,6 +361,27 @@ const styles = StyleSheet.create({
     backgroundColor: colors.card,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  safariHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 36,
+    paddingHorizontal: spacing.sm + 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentMuted,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderFocused,
+  },
+  safariHeaderBtnText: {
+    ...typography.caption1,
+    fontWeight: '600',
+    color: colors.accent,
   },
   headerCenter: {
     flexDirection: 'row',
@@ -361,7 +428,24 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   loadingText: {
-    ...typography.subhead,
+    ...typography.subheadline,
     color: colors.textSecondary,
+  },
+  footerTip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.surface,
+    borderTopWidth: layout.hairline,
+    borderTopColor: colors.borderSubtle,
+  },
+  footerTipText: {
+    ...typography.caption1,
+    color: colors.textSecondary,
+    flexShrink: 1,
+    textAlign: 'center',
   },
 });

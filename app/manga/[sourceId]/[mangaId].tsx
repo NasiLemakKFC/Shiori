@@ -53,6 +53,7 @@ import {
   getManga as getStoredManga,
   getMangaCategoryIds,
   getTracksForManga,
+  makeChapterKey,
   makeMangaKey,
   markChapterRead,
   markPreviousChaptersRead,
@@ -64,14 +65,23 @@ import {
   type UpsertMangaInput,
 } from '../../../src/db';
 import { CloudflareWebViewModal } from '../../../src/features/cloudflare';
+import { formatDownloadBytes } from '../../../src/features/downloads';
 import {
   syncChapterCompletion,
   TrackerConnectFlow,
   TrackerSheet,
 } from '../../../src/features/trackers';
 import { CloudflareRequiredError, getSourceById } from '../../../src/sources';
-import { useLibraryStore, useVaultStore } from '../../../src/store';
+import {
+  useDownloadStore,
+  useLibraryStore,
+  useVaultStore,
+} from '../../../src/store';
 import { colors, layout, radii, spacing } from '../../../src/theme/tokens';
+import type {
+  DownloadedChapterRecord,
+  EnqueueDownloadInput,
+} from '../../../src/types/download';
 import type {
   Category,
   Chapter,
@@ -348,12 +358,26 @@ FullScreenCoverModal.displayName = 'FullScreenCoverModal';
 interface ChapterRowProps {
   chapter: Chapter;
   transitionProgress: SharedValue<number>;
+  downloadRecord?: DownloadedChapterRecord;
+  accentColor: string;
   onPress: (chapter: Chapter) => void;
+  onPressDownload: (
+    chapter: Chapter,
+    record?: DownloadedChapterRecord,
+  ) => void;
   onOpenActions: (chapter: Chapter) => void;
 }
 
 const ChapterRow = React.memo<ChapterRowProps>(
-  ({ chapter, transitionProgress, onPress, onOpenActions }) => {
+  ({
+    chapter,
+    transitionProgress,
+    downloadRecord,
+    accentColor,
+    onPress,
+    onPressDownload,
+    onOpenActions,
+  }) => {
     const isRead = Boolean(chapter.isRead);
     const isLocked = Boolean(chapter.isLocked);
     const isBookmarked = Boolean(chapter.isBookmarked);
@@ -361,6 +385,19 @@ const ChapterRow = React.memo<ChapterRowProps>(
     const totalPages = chapter.totalPages ?? 0;
     const showProgress = !isRead && !isLocked && lastPage > 0;
     const dateLabel = formatChapterDate(chapter);
+    const downloadStatus = downloadRecord?.status;
+    const chapterLabel = chapter.title || `Chapter ${chapter.chapterNumber}`;
+
+    const downloadA11yLabel =
+      downloadStatus === 'completed'
+        ? `Delete downloaded ${chapterLabel}`
+        : downloadStatus === 'downloading'
+          ? `Cancel downloading ${chapterLabel}`
+          : downloadStatus === 'queued'
+            ? `Cancel queued download for ${chapterLabel}`
+            : downloadStatus === 'failed'
+              ? `Retry download for ${chapterLabel}`
+              : `Download ${chapterLabel}`;
 
     const rowTransitionStyle = useAnimatedStyle(() => ({
       opacity: interpolate(transitionProgress.value, [0, 1], [0.25, 1]),
@@ -417,7 +454,7 @@ const ChapterRow = React.memo<ChapterRowProps>(
                   ]}
                   numberOfLines={1}
                 >
-                  {chapter.title || `Chapter ${chapter.chapterNumber}`}
+                  {chapterLabel}
                 </Text>
               </View>
 
@@ -448,6 +485,66 @@ const ChapterRow = React.memo<ChapterRowProps>(
             </View>
           </AnimatedPressable>
 
+          {!isLocked ? (
+            <AnimatedPressable
+              onPress={() => onPressDownload(chapter, downloadRecord)}
+              hitSlop={layout.hitSlop}
+              pressScale={0.88}
+              haptic={!downloadRecord ? 'light' : 'selection'}
+              style={[
+                styles.chapterDownloadButton,
+                downloadStatus === 'downloading' &&
+                  styles.chapterDownloadButtonProgress,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={downloadA11yLabel}
+            >
+              {downloadStatus === 'downloading' ? (
+                <View style={styles.chapterDownloadProgressPill}>
+                  <ActivityIndicator
+                    size="small"
+                    color={accentColor}
+                    style={styles.downloadMiniSpinner}
+                  />
+                  <Text
+                    style={[
+                      styles.chapterDownloadProgressText,
+                      { color: accentColor },
+                    ]}
+                  >
+                    {downloadRecord && downloadRecord.pageCount > 0
+                      ? `${downloadRecord.downloadedPages}/${downloadRecord.pageCount}`
+                      : '...'}
+                  </Text>
+                </View>
+              ) : downloadStatus === 'queued' ? (
+                <Ionicons
+                  name="time-outline"
+                  size={18}
+                  color={colors.textTertiary}
+                />
+              ) : downloadStatus === 'completed' ? (
+                <Ionicons
+                  name="checkmark-circle"
+                  size={20}
+                  color={colors.success}
+                />
+              ) : downloadStatus === 'failed' ? (
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={20}
+                  color={colors.danger}
+                />
+              ) : (
+                <Ionicons
+                  name="arrow-down-circle-outline"
+                  size={20}
+                  color={colors.textTertiary}
+                />
+              )}
+            </AnimatedPressable>
+          ) : null}
+
           <AnimatedPressable
             onPress={() => onOpenActions(chapter)}
             hitSlop={layout.hitSlop}
@@ -455,7 +552,7 @@ const ChapterRow = React.memo<ChapterRowProps>(
             haptic="selection"
             style={styles.chapterMoreButton}
             accessibilityRole="button"
-            accessibilityLabel={`Actions for ${chapter.title || `Chapter ${chapter.chapterNumber}`}`}
+            accessibilityLabel={`Actions for ${chapterLabel}`}
           >
             <Ionicons
               name="ellipsis-vertical"
@@ -507,6 +604,15 @@ export default function MangaDetailScreen() {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const moveToVault = useLibraryStore((s) => s.moveToVault);
 
+  const recordsByChapterKey = useDownloadStore((s) => s.recordsByChapterKey);
+  const enqueueChapter = useDownloadStore((s) => s.enqueueChapter);
+  const enqueueChapters = useDownloadStore((s) => s.enqueueChapters);
+  const cancelOrDeleteChapter = useDownloadStore(
+    (s) => s.cancelOrDeleteChapter,
+  );
+  const deleteMangaDownloads = useDownloadStore((s) => s.deleteMangaDownloads);
+  const retryChapter = useDownloadStore((s) => s.retryChapter);
+
   const imageHeaders = useMemo(
     () => (source ? source.getImageHeaders() : {}),
     [source],
@@ -524,6 +630,7 @@ export default function MangaDetailScreen() {
   const [sortOrder, setSortOrder] = useState<ChapterSortOrder>('desc');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [downloadedOnly, setDownloadedOnly] = useState(false);
   const [hideLocked, setHideLocked] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -532,6 +639,8 @@ export default function MangaDetailScreen() {
   const [actionSheetChapter, setActionSheetChapter] = useState<Chapter | null>(
     null,
   );
+  const [batchDownloadSheetVisible, setBatchDownloadSheetVisible] =
+    useState(false);
 
   const [libraryModalVisible, setLibraryModalVisible] = useState(false);
   const [libraryModalInitialPrivate, setLibraryModalInitialPrivate] =
@@ -550,8 +659,14 @@ export default function MangaDetailScreen() {
   const trackerHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const downloadHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   useEffect(() => {
+    if (!useDownloadStore.getState().isHydrated) {
+      void useDownloadStore.getState().hydrate();
+    }
     return () => {
       if (reopenTimerRef.current !== null) {
         clearTimeout(reopenTimerRef.current);
@@ -568,6 +683,10 @@ export default function MangaDetailScreen() {
       if (trackerHandoffTimerRef.current !== null) {
         clearTimeout(trackerHandoffTimerRef.current);
         trackerHandoffTimerRef.current = null;
+      }
+      if (downloadHandoffTimerRef.current !== null) {
+        clearTimeout(downloadHandoffTimerRef.current);
+        downloadHandoffTimerRef.current = null;
       }
     };
   }, []);
@@ -594,6 +713,7 @@ export default function MangaDetailScreen() {
     sortOrder,
     unreadOnly,
     bookmarkedOnly,
+    downloadedOnly,
     hideLocked,
     reducedMotion,
     chapterTransition,
@@ -991,13 +1111,86 @@ export default function MangaDetailScreen() {
     [source],
   );
 
+  const getRecordForChapter = useCallback(
+    (chapterId: string): DownloadedChapterRecord | undefined => {
+      if (!sourceId || !mangaId) return undefined;
+      const key = makeChapterKey(sourceId, mangaId, chapterId);
+      const record = recordsByChapterKey[key];
+      if (!record) return undefined;
+      if (record.isPrivate && !isVaultUnlocked) return undefined;
+      return record;
+    },
+    [sourceId, mangaId, recordsByChapterKey, isVaultUnlocked],
+  );
+
+  const mangaDownloadStats = useMemo(() => {
+    let completedCount = 0;
+    let activeCount = 0;
+    let totalBytes = 0;
+    if (!mangaKey) {
+      return { completedCount, activeCount, totalBytes };
+    }
+    for (const record of Object.values(recordsByChapterKey)) {
+      if (record.mangaKey !== mangaKey) continue;
+      if (record.isPrivate && !isVaultUnlocked) continue;
+      if (record.status === 'completed') {
+        completedCount += 1;
+        totalBytes += record.totalBytes;
+      } else if (
+        record.status === 'queued' ||
+        record.status === 'downloading'
+      ) {
+        activeCount += 1;
+      }
+    }
+    return { completedCount, activeCount, totalBytes };
+  }, [mangaKey, recordsByChapterKey, isVaultUnlocked]);
+
+  const buildChapterDownloadInput = useCallback(
+    (chapter: Chapter): EnqueueDownloadInput => ({
+      sourceId,
+      mangaId,
+      sourceMangaId: mangaId,
+      chapterId: chapter.id,
+      chapterTitle: chapter.title || `Chapter ${chapter.chapterNumber}`,
+      chapterNumber: chapter.chapterNumber,
+      mangaTitle: displayTitle,
+      mangaCoverUrl: displayCover,
+      isPrivate,
+    }),
+    [sourceId, mangaId, displayTitle, displayCover, isPrivate],
+  );
+
+  const unreadDownloadableChapters = useMemo(() => {
+    return [...chapters]
+      .filter((ch) => {
+        if (ch.isLocked || ch.isRead) return false;
+        const rec = getRecordForChapter(ch.id);
+        if (
+          rec &&
+          (rec.status === 'completed' ||
+            rec.status === 'downloading' ||
+            rec.status === 'queued')
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.chapterNumber - b.chapterNumber);
+  }, [chapters, getRecordForChapter]);
+
   // Sort & filter chapters
-  const hasActiveFilters = unreadOnly || bookmarkedOnly || hideLocked;
+  const hasActiveFilters =
+    unreadOnly || bookmarkedOnly || downloadedOnly || hideLocked;
 
   const visibleChapters = useMemo(() => {
     const filtered = chapters.filter((ch) => {
       if (unreadOnly && ch.isRead) return false;
       if (bookmarkedOnly && !ch.isBookmarked) return false;
+      if (downloadedOnly) {
+        const rec = getRecordForChapter(ch.id);
+        if (!rec || rec.status !== 'completed') return false;
+      }
       if (hideLocked && ch.isLocked) return false;
       return true;
     });
@@ -1006,7 +1199,15 @@ export default function MangaDetailScreen() {
         ? b.chapterNumber - a.chapterNumber
         : a.chapterNumber - b.chapterNumber,
     );
-  }, [chapters, unreadOnly, bookmarkedOnly, hideLocked, sortOrder]);
+  }, [
+    chapters,
+    unreadOnly,
+    bookmarkedOnly,
+    downloadedOnly,
+    hideLocked,
+    sortOrder,
+    getRecordForChapter,
+  ]);
 
   // Compute primary Start / Continue CTA target
   const primaryChapterTarget = useMemo(() => {
@@ -1190,6 +1391,188 @@ export default function MangaDetailScreen() {
     [sourceId, mangaId],
   );
 
+  const confirmDeleteChapterDownload = useCallback(
+    (chapter: Chapter, record: DownloadedChapterRecord) => {
+      if (!sourceId || !mangaId) return;
+      const chapterLabel = chapter.title || `Chapter ${chapter.chapterNumber}`;
+      const sizeLabel =
+        record.totalBytes > 0
+          ? ` (${formatDownloadBytes(record.totalBytes)})`
+          : '';
+      Alert.alert(
+        'Delete Download?',
+        `Remove offline copy of ${chapterLabel}${sizeLabel} from this device?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: () => {
+              void cancelOrDeleteChapter(sourceId, mangaId, chapter.id);
+              void Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Success,
+              );
+            },
+          },
+        ],
+      );
+    },
+    [sourceId, mangaId, cancelOrDeleteChapter],
+  );
+
+  const handlePressChapterDownload = useCallback(
+    (chapter: Chapter, record?: DownloadedChapterRecord) => {
+      if (!sourceId || !mangaId || chapter.isLocked) return;
+
+      if (!record) {
+        void enqueueChapter(buildChapterDownloadInput(chapter));
+        return;
+      }
+
+      if (record.status === 'queued' || record.status === 'downloading') {
+        void cancelOrDeleteChapter(sourceId, mangaId, chapter.id);
+        return;
+      }
+
+      if (record.status === 'failed') {
+        void retryChapter(sourceId, mangaId, chapter.id);
+        return;
+      }
+
+      if (record.status === 'completed') {
+        confirmDeleteChapterDownload(chapter, record);
+      }
+    },
+    [
+      sourceId,
+      mangaId,
+      enqueueChapter,
+      buildChapterDownloadInput,
+      cancelOrDeleteChapter,
+      retryChapter,
+      confirmDeleteChapterDownload,
+    ],
+  );
+
+  const handleChapterSheetDownloadAction = useCallback(
+    (chapter: Chapter, record?: DownloadedChapterRecord) => {
+      if (!sourceId || !mangaId || chapter.isLocked) return;
+      setActionSheetVisible(false);
+
+      if (!record) {
+        void enqueueChapter(buildChapterDownloadInput(chapter));
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        return;
+      }
+
+      if (record.status === 'queued' || record.status === 'downloading') {
+        void cancelOrDeleteChapter(sourceId, mangaId, chapter.id);
+        void Haptics.selectionAsync();
+        return;
+      }
+
+      if (record.status === 'failed') {
+        void retryChapter(sourceId, mangaId, chapter.id);
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        return;
+      }
+
+      if (record.status === 'completed') {
+        if (downloadHandoffTimerRef.current !== null) {
+          clearTimeout(downloadHandoffTimerRef.current);
+        }
+        downloadHandoffTimerRef.current = setTimeout(() => {
+          downloadHandoffTimerRef.current = null;
+          confirmDeleteChapterDownload(chapter, record);
+        }, 240);
+      }
+    },
+    [
+      sourceId,
+      mangaId,
+      enqueueChapter,
+      buildChapterDownloadInput,
+      cancelOrDeleteChapter,
+      retryChapter,
+      confirmDeleteChapterDownload,
+    ],
+  );
+
+  const handleBatchDownload = useCallback(
+    (limit: number | 'all') => {
+      setBatchDownloadSheetVisible(false);
+      if (!sourceId || !mangaId) return;
+      const targets =
+        limit === 'all'
+          ? unreadDownloadableChapters
+          : unreadDownloadableChapters.slice(0, limit);
+      if (targets.length === 0) {
+        return;
+      }
+      void enqueueChapters(targets.map(buildChapterDownloadInput));
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    },
+    [
+      sourceId,
+      mangaId,
+      unreadDownloadableChapters,
+      enqueueChapters,
+      buildChapterDownloadInput,
+    ],
+  );
+
+  const handleOpenDownloadQueue = useCallback(() => {
+    setBatchDownloadSheetVisible(false);
+    if (downloadHandoffTimerRef.current !== null) {
+      clearTimeout(downloadHandoffTimerRef.current);
+    }
+    downloadHandoffTimerRef.current = setTimeout(() => {
+      downloadHandoffTimerRef.current = null;
+      router.push('/downloads');
+    }, 240);
+  }, []);
+
+  const handleRequestDeleteAllSeriesDownloads = useCallback(() => {
+    if (!sourceId || !mangaId) return;
+    const { completedCount, totalBytes } = mangaDownloadStats;
+    const sizeLabel =
+      totalBytes > 0 ? ` (${formatDownloadBytes(totalBytes)})` : '';
+    setBatchDownloadSheetVisible(false);
+    if (downloadHandoffTimerRef.current !== null) {
+      clearTimeout(downloadHandoffTimerRef.current);
+    }
+    downloadHandoffTimerRef.current = setTimeout(() => {
+      downloadHandoffTimerRef.current = null;
+      Alert.alert(
+        'Delete All Downloads?',
+        `Remove all ${completedCount} downloaded ${
+          completedCount === 1 ? 'chapter' : 'chapters'
+        }${sizeLabel} for "${displayTitle}"?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete All',
+            style: 'destructive',
+            onPress: () => {
+              void deleteMangaDownloads(sourceId, mangaId);
+              void Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Success,
+              );
+            },
+          },
+        ],
+      );
+    }, 240);
+  }, [
+    sourceId,
+    mangaId,
+    mangaDownloadStats,
+    displayTitle,
+    deleteMangaDownloads,
+  ]);
+
+  const accentTint = isPrivate ? colors.vault : colors.accent;
+
   const keyExtractor = useCallback((item: Chapter) => item.id, []);
 
   const renderChapter = useCallback(
@@ -1197,11 +1580,21 @@ export default function MangaDetailScreen() {
       <ChapterRow
         chapter={item}
         transitionProgress={chapterTransition}
+        downloadRecord={getRecordForChapter(item.id)}
+        accentColor={accentTint}
         onPress={(ch) => openChapterInReader(ch)}
+        onPressDownload={handlePressChapterDownload}
         onOpenActions={handleOpenChapterActions}
       />
     ),
-    [chapterTransition, openChapterInReader, handleOpenChapterActions],
+    [
+      chapterTransition,
+      getRecordForChapter,
+      accentTint,
+      openChapterInReader,
+      handlePressChapterDownload,
+      handleOpenChapterActions,
+    ],
   );
 
   // Privacy guard: never render private series content while Private Vault is locked
@@ -1256,7 +1649,9 @@ export default function MangaDetailScreen() {
     );
   }
 
-  const accentTint = isPrivate ? colors.vault : colors.accent;
+  const actionSheetDownloadRecord = actionSheetChapter
+    ? getRecordForChapter(actionSheetChapter.id)
+    : undefined;
 
   const headerElement = (
     <View>
@@ -1743,6 +2138,55 @@ export default function MangaDetailScreen() {
                   chapters.length === 1 ? 'Chapter' : 'Chapters'
                 }`}
           </Text>
+
+          <AnimatedPressable
+            onPress={() => setBatchDownloadSheetVisible(true)}
+            pressScale={0.94}
+            haptic="selection"
+            style={[
+              styles.batchDownloadPill,
+              mangaDownloadStats.completedCount > 0 &&
+                styles.batchDownloadPillHasDownloads,
+              mangaDownloadStats.activeCount > 0 &&
+                styles.batchDownloadPillActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Open batch download menu"
+          >
+            {mangaDownloadStats.activeCount > 0 ? (
+              <ActivityIndicator
+                size="small"
+                color={accentTint}
+                style={styles.downloadMiniSpinner}
+              />
+            ) : (
+              <Ionicons
+                name="download-outline"
+                size={14}
+                color={
+                  mangaDownloadStats.completedCount > 0
+                    ? colors.success
+                    : colors.textSecondary
+                }
+              />
+            )}
+            <Text
+              style={[
+                styles.batchDownloadPillText,
+                mangaDownloadStats.completedCount > 0 &&
+                  styles.batchDownloadPillTextSuccess,
+                mangaDownloadStats.activeCount > 0 && { color: accentTint },
+              ]}
+            >
+              {mangaDownloadStats.activeCount > 0
+                ? mangaDownloadStats.completedCount > 0
+                  ? `↓ ${mangaDownloadStats.completedCount} · ${mangaDownloadStats.activeCount} active`
+                  : `${mangaDownloadStats.activeCount} queued`
+                : mangaDownloadStats.completedCount > 0
+                  ? `↓ ${mangaDownloadStats.completedCount}`
+                  : 'Download'}
+            </Text>
+          </AnimatedPressable>
         </View>
 
         <ScrollView
@@ -1805,6 +2249,37 @@ export default function MangaDetailScreen() {
           </AnimatedPressable>
 
           <AnimatedPressable
+            onPress={() => setDownloadedOnly((v) => !v)}
+            pressScale={0.94}
+            haptic="selection"
+            style={[
+              styles.toolbarPill,
+              downloadedOnly && styles.toolbarPillActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: downloadedOnly }}
+            accessibilityLabel="Filter downloaded chapters"
+          >
+            <Ionicons
+              name={
+                downloadedOnly
+                  ? 'checkmark-circle'
+                  : 'arrow-down-circle-outline'
+              }
+              size={13}
+              color={downloadedOnly ? colors.accent : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.toolbarPillText,
+                downloadedOnly && styles.toolbarPillTextActive,
+              ]}
+            >
+              Downloaded
+            </Text>
+          </AnimatedPressable>
+
+          <AnimatedPressable
             onPress={() => setHideLocked((v) => !v)}
             pressScale={0.94}
             haptic="selection"
@@ -1849,6 +2324,7 @@ export default function MangaDetailScreen() {
 
       <FlatList
         data={visibleChapters}
+        extraData={recordsByChapterKey}
         renderItem={renderChapter}
         keyExtractor={keyExtractor}
         ListHeaderComponent={headerElement}
@@ -2029,9 +2505,364 @@ export default function MangaDetailScreen() {
                   </Text>
                 </View>
               </AnimatedPressable>
+
+              {!actionSheetChapter.isLocked ? (
+                <>
+                  <View style={styles.chapterSheetDivider} />
+
+                  <AnimatedPressable
+                    onPress={() =>
+                      handleChapterSheetDownloadAction(
+                        actionSheetChapter,
+                        actionSheetDownloadRecord,
+                      )
+                    }
+                    pressScale={0.985}
+                    haptic={actionSheetDownloadRecord ? 'selection' : 'light'}
+                    style={styles.chapterSheetActionRow}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      actionSheetDownloadRecord?.status === 'completed'
+                        ? 'Delete downloaded chapter'
+                        : actionSheetDownloadRecord?.status === 'queued' ||
+                            actionSheetDownloadRecord?.status === 'downloading'
+                          ? 'Cancel chapter download'
+                          : actionSheetDownloadRecord?.status === 'failed'
+                            ? 'Retry chapter download'
+                            : 'Download chapter'
+                    }
+                  >
+                    <View style={styles.chapterSheetIconWrap}>
+                      <Ionicons
+                        name={
+                          actionSheetDownloadRecord?.status === 'completed'
+                            ? 'trash-outline'
+                            : actionSheetDownloadRecord?.status === 'queued' ||
+                                actionSheetDownloadRecord?.status ===
+                                  'downloading'
+                              ? 'close-circle-outline'
+                              : actionSheetDownloadRecord?.status === 'failed'
+                                ? 'refresh-circle-outline'
+                                : 'arrow-down-circle-outline'
+                        }
+                        size={20}
+                        color={
+                          actionSheetDownloadRecord?.status === 'completed' ||
+                          actionSheetDownloadRecord?.status === 'failed'
+                            ? colors.danger
+                            : actionSheetDownloadRecord?.status === 'queued' ||
+                                actionSheetDownloadRecord?.status ===
+                                  'downloading'
+                              ? colors.warning
+                              : accentTint
+                        }
+                      />
+                    </View>
+                    <View style={styles.chapterSheetActionTextWrap}>
+                      <Text
+                        style={[
+                          styles.chapterSheetActionTitle,
+                          actionSheetDownloadRecord?.status === 'completed' &&
+                            styles.chapterSheetActionTitleDanger,
+                        ]}
+                      >
+                        {actionSheetDownloadRecord?.status === 'completed'
+                          ? 'Delete Downloaded Chapter'
+                          : actionSheetDownloadRecord?.status === 'queued' ||
+                              actionSheetDownloadRecord?.status ===
+                                'downloading'
+                            ? 'Cancel Download'
+                            : actionSheetDownloadRecord?.status === 'failed'
+                              ? 'Retry Download'
+                              : 'Download Chapter'}
+                      </Text>
+                      <Text style={styles.chapterSheetActionDesc}>
+                        {actionSheetDownloadRecord?.status === 'completed'
+                          ? actionSheetDownloadRecord.totalBytes > 0
+                            ? `Free ${formatDownloadBytes(actionSheetDownloadRecord.totalBytes)} of offline storage`
+                            : 'Remove offline pages from device'
+                          : actionSheetDownloadRecord?.status === 'downloading'
+                            ? actionSheetDownloadRecord.pageCount > 0
+                              ? `Downloading (${actionSheetDownloadRecord.downloadedPages}/${actionSheetDownloadRecord.pageCount} pages)`
+                              : 'Downloading chapter pages...'
+                            : actionSheetDownloadRecord?.status === 'queued'
+                              ? 'Remove chapter from download queue'
+                              : actionSheetDownloadRecord?.status === 'failed'
+                                ? actionSheetDownloadRecord.errorMessage ||
+                                  'Download failed — tap to retry'
+                                : 'Save chapter pages for offline reading'}
+                      </Text>
+                    </View>
+                  </AnimatedPressable>
+                </>
+              ) : null}
             </View>
           </View>
         ) : null}
+      </AnimatedSheet>
+
+      {/* Batch Download Menu Sheet */}
+      <AnimatedSheet
+        visible={batchDownloadSheetVisible}
+        onClose={() => setBatchDownloadSheetVisible(false)}
+        accentBorderColor={isPrivate ? colors.vaultBorder : undefined}
+      >
+        <View style={styles.chapterSheetContent}>
+          <View style={styles.chapterSheetHeader}>
+            <Text style={styles.chapterSheetTitle}>Download Chapters</Text>
+            <Text style={styles.chapterSheetSubtitle} numberOfLines={1}>
+              {mangaDownloadStats.completedCount > 0
+                ? `${mangaDownloadStats.completedCount} downloaded${
+                    mangaDownloadStats.totalBytes > 0
+                      ? ` · ${formatDownloadBytes(mangaDownloadStats.totalBytes)}`
+                      : ''
+                  }`
+                : 'Save chapters locally for instant offline reading'}
+              {unreadDownloadableChapters.length > 0
+                ? ` · ${unreadDownloadableChapters.length} unread available`
+                : ''}
+            </Text>
+          </View>
+
+          <View style={styles.chapterSheetActions}>
+            <AnimatedPressable
+              onPress={() => handleBatchDownload(1)}
+              disabled={unreadDownloadableChapters.length === 0}
+              pressScale={0.985}
+              haptic="light"
+              style={[
+                styles.chapterSheetActionRow,
+                unreadDownloadableChapters.length === 0 &&
+                  styles.chapterSheetActionRowDisabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Download next unread chapter"
+            >
+              <View style={styles.chapterSheetIconWrap}>
+                <Ionicons
+                  name="arrow-down-circle-outline"
+                  size={20}
+                  color={
+                    unreadDownloadableChapters.length > 0
+                      ? accentTint
+                      : colors.textMuted
+                  }
+                />
+              </View>
+              <View style={styles.chapterSheetActionTextWrap}>
+                <Text style={styles.chapterSheetActionTitle}>
+                  Download Next Unread Chapter
+                </Text>
+                <Text style={styles.chapterSheetActionDesc} numberOfLines={1}>
+                  {unreadDownloadableChapters[0]
+                    ? unreadDownloadableChapters[0].title ||
+                      `Chapter ${unreadDownloadableChapters[0].chapterNumber}`
+                    : 'No unread chapters remaining'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <View style={styles.chapterSheetDivider} />
+
+            <AnimatedPressable
+              onPress={() => handleBatchDownload(5)}
+              disabled={unreadDownloadableChapters.length === 0}
+              pressScale={0.985}
+              haptic="light"
+              style={[
+                styles.chapterSheetActionRow,
+                unreadDownloadableChapters.length === 0 &&
+                  styles.chapterSheetActionRowDisabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Download next 5 unread chapters"
+            >
+              <View style={styles.chapterSheetIconWrap}>
+                <Ionicons
+                  name="layers-outline"
+                  size={20}
+                  color={
+                    unreadDownloadableChapters.length > 0
+                      ? accentTint
+                      : colors.textMuted
+                  }
+                />
+              </View>
+              <View style={styles.chapterSheetActionTextWrap}>
+                <Text style={styles.chapterSheetActionTitle}>
+                  Download Next 5 Unread Chapters
+                </Text>
+                <Text style={styles.chapterSheetActionDesc}>
+                  {unreadDownloadableChapters.length > 0
+                    ? `Queue ${Math.min(5, unreadDownloadableChapters.length)} unread ${
+                        Math.min(5, unreadDownloadableChapters.length) === 1
+                          ? 'chapter'
+                          : 'chapters'
+                      }`
+                    : 'No unread chapters remaining'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <View style={styles.chapterSheetDivider} />
+
+            <AnimatedPressable
+              onPress={() => handleBatchDownload(10)}
+              disabled={unreadDownloadableChapters.length === 0}
+              pressScale={0.985}
+              haptic="light"
+              style={[
+                styles.chapterSheetActionRow,
+                unreadDownloadableChapters.length === 0 &&
+                  styles.chapterSheetActionRowDisabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Download next 10 unread chapters"
+            >
+              <View style={styles.chapterSheetIconWrap}>
+                <Ionicons
+                  name="albums-outline"
+                  size={20}
+                  color={
+                    unreadDownloadableChapters.length > 0
+                      ? accentTint
+                      : colors.textMuted
+                  }
+                />
+              </View>
+              <View style={styles.chapterSheetActionTextWrap}>
+                <Text style={styles.chapterSheetActionTitle}>
+                  Download Next 10 Unread Chapters
+                </Text>
+                <Text style={styles.chapterSheetActionDesc}>
+                  {unreadDownloadableChapters.length > 0
+                    ? `Queue ${Math.min(10, unreadDownloadableChapters.length)} unread ${
+                        Math.min(10, unreadDownloadableChapters.length) === 1
+                          ? 'chapter'
+                          : 'chapters'
+                      }`
+                    : 'No unread chapters remaining'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <View style={styles.chapterSheetDivider} />
+
+            <AnimatedPressable
+              onPress={() => handleBatchDownload('all')}
+              disabled={unreadDownloadableChapters.length === 0}
+              pressScale={0.985}
+              haptic="light"
+              style={[
+                styles.chapterSheetActionRow,
+                unreadDownloadableChapters.length === 0 &&
+                  styles.chapterSheetActionRowDisabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Download all unread chapters"
+            >
+              <View style={styles.chapterSheetIconWrap}>
+                <Ionicons
+                  name="cloud-download-outline"
+                  size={20}
+                  color={
+                    unreadDownloadableChapters.length > 0
+                      ? colors.success
+                      : colors.textMuted
+                  }
+                />
+              </View>
+              <View style={styles.chapterSheetActionTextWrap}>
+                <Text style={styles.chapterSheetActionTitle}>
+                  Download All Unread Chapters
+                </Text>
+                <Text style={styles.chapterSheetActionDesc}>
+                  {unreadDownloadableChapters.length > 0
+                    ? `Queue all ${unreadDownloadableChapters.length} unlocked unread ${
+                        unreadDownloadableChapters.length === 1
+                          ? 'chapter'
+                          : 'chapters'
+                      }`
+                    : 'All unlocked unread chapters already queued or downloaded'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <View style={styles.chapterSheetDivider} />
+
+            <AnimatedPressable
+              onPress={handleOpenDownloadQueue}
+              pressScale={0.985}
+              haptic="selection"
+              style={styles.chapterSheetActionRow}
+              accessibilityRole="button"
+              accessibilityLabel="View download queue"
+            >
+              <View style={styles.chapterSheetIconWrap}>
+                <Ionicons
+                  name="list-outline"
+                  size={20}
+                  color={colors.textSecondary}
+                />
+              </View>
+              <View style={styles.chapterSheetActionTextWrap}>
+                <Text style={styles.chapterSheetActionTitle}>
+                  View Download Queue
+                </Text>
+                <Text style={styles.chapterSheetActionDesc}>
+                  Manage active transfers and offline storage
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={colors.textTertiary}
+              />
+            </AnimatedPressable>
+
+            {mangaDownloadStats.completedCount > 0 ? (
+              <>
+                <View style={styles.chapterSheetDivider} />
+
+                <AnimatedPressable
+                  onPress={handleRequestDeleteAllSeriesDownloads}
+                  pressScale={0.985}
+                  haptic="light"
+                  style={styles.chapterSheetActionRow}
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete all downloads for this series"
+                >
+                  <View style={styles.chapterSheetIconWrap}>
+                    <Ionicons
+                      name="trash-outline"
+                      size={20}
+                      color={colors.danger}
+                    />
+                  </View>
+                  <View style={styles.chapterSheetActionTextWrap}>
+                    <Text
+                      style={[
+                        styles.chapterSheetActionTitle,
+                        styles.chapterSheetActionTitleDanger,
+                      ]}
+                    >
+                      Delete All Downloads for This Series
+                    </Text>
+                    <Text style={styles.chapterSheetActionDesc}>
+                      Remove {mangaDownloadStats.completedCount} downloaded{' '}
+                      {mangaDownloadStats.completedCount === 1
+                        ? 'chapter'
+                        : 'chapters'}
+                      {mangaDownloadStats.totalBytes > 0
+                        ? ` (${formatDownloadBytes(mangaDownloadStats.totalBytes)})`
+                        : ''}
+                    </Text>
+                  </View>
+                </AnimatedPressable>
+              </>
+            ) : null}
+          </View>
+        </View>
       </AnimatedSheet>
 
       {/* Mandatory Add to Library / Manage Categories Sheet */}
@@ -2402,6 +3233,34 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textPrimary,
   },
+  batchDownloadPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  batchDownloadPillHasDownloads: {
+    backgroundColor: colors.successMuted,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+  },
+  batchDownloadPillActive: {
+    backgroundColor: colors.accentMuted,
+    borderColor: 'rgba(91, 141, 239, 0.42)',
+  },
+  batchDownloadPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  batchDownloadPillTextSuccess: {
+    color: colors.success,
+  },
   filterChipsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2444,6 +3303,33 @@ const styles = StyleSheet.create({
     paddingRight: spacing.xs,
     paddingVertical: 13,
     gap: spacing.md,
+  },
+  chapterDownloadButton: {
+    minWidth: 34,
+    height: 34,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chapterDownloadButtonProgress: {
+    paddingHorizontal: 8,
+    height: 28,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  chapterDownloadProgressPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  downloadMiniSpinner: {
+    transform: [{ scale: 0.72 }],
+  },
+  chapterDownloadProgressText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   chapterMoreButton: {
     width: 34,
@@ -2660,6 +3546,9 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     gap: spacing.md,
   },
+  chapterSheetActionRowDisabled: {
+    opacity: 0.45,
+  },
   chapterSheetIconWrap: {
     width: 34,
     height: 34,
@@ -2676,6 +3565,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: colors.textPrimary,
+  },
+  chapterSheetActionTitleDanger: {
+    color: colors.danger,
   },
   chapterSheetActionDesc: {
     fontSize: 12,

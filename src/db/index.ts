@@ -84,3 +84,22 @@ export {
   updateTrackFields,
   upsertTrack,
 } from './trackerRepo';
+
+export {
+  clearDownloadsByPrivacy,
+  deleteDownloadRecord,
+  deleteDownloadsForManga,
+  getAllDownloads,
+  getCompletedDownloadCountsByManga,
+  getDownloadById,
+  getDownloadedChapter,
+  getDownloadedChaptersForManga,
+  resetInterruptedDownloads,
+  syncDownloadPrivacyForManga,
+  updateDownloadProgress,
+  upsertDownloadRecord,
+} from './downloadRepo';
+export type {
+  UpdateDownloadProgressInput,
+  UpsertDownloadRecordInput,
+} from './downloadRepo';

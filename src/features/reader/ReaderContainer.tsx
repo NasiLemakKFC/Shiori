@@ -19,6 +19,7 @@ import { usePagePreloader } from './usePagePreloader';
 import {
   WebtoonReader,
   type ChapterSummary,
+  type CropBorderMode,
   type ReaderChapterChunk,
   type WebtoonReaderHandle,
 } from './WebtoonReader';
@@ -76,6 +77,8 @@ export interface ReaderContainerProps {
   webtoonSidePadding?: number;
   /** Vertical gap between panels in Webtoon mode (defaults to 0) */
   webtoonGap?: number;
+  /** Border crop & seamless webtoon stitch mode (defaults to 'seamless') */
+  cropBorders?: CropBorderMode;
   /** Previous chapter summary (null/undefined if first chapter) */
   prevChapter?: ChapterSummary | null;
   /** Next chapter summary (null/undefined if latest chapter) */
@@ -112,6 +115,7 @@ export interface ReaderContainerProps {
   onChangeTintPreset?: (preset: ReaderTintPreset) => void;
   onChangeAutoScrollEnabled?: (enabled: boolean) => void;
   onChangeAutoScrollSpeed?: (speed: number) => void;
+  onChangeCropBorders?: (mode: CropBorderMode) => void;
 }
 
 function resolveBackgroundHex(preset: ReaderBackgroundColor): string {
@@ -168,6 +172,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   backgroundColor = 'black',
   webtoonSidePadding = 0,
   webtoonGap = 0,
+  cropBorders = 'seamless',
   prevChapter,
   nextChapter,
   isLoadingPages = false,
@@ -191,6 +196,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   onChangeTintPreset,
   onChangeAutoScrollEnabled,
   onChangeAutoScrollSpeed,
+  onChangeCropBorders,
 }) => {
   // Local state mirrors props so settings stay responsive even if optional handlers are omitted
   const [localReadingMode, setLocalReadingMode] =
@@ -210,6 +216,8 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     useState<boolean>(autoScrollEnabled);
   const [localAutoScrollSpeed, setLocalAutoScrollSpeed] =
     useState<number>(autoScrollSpeed);
+  const [localCropBorders, setLocalCropBorders] =
+    useState<CropBorderMode>(cropBorders);
 
   useEffect(() => {
     setLocalReadingMode(readingMode);
@@ -250,6 +258,10 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   useEffect(() => {
     setLocalAutoScrollSpeed(autoScrollSpeed);
   }, [autoScrollSpeed]);
+
+  useEffect(() => {
+    setLocalCropBorders(cropBorders);
+  }, [cropBorders]);
 
   const [hudVisible, setHudVisible] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -537,6 +549,14 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     [onChangeAutoScrollSpeed]
   );
 
+  const handleChangeCropBorders = useCallback(
+    (mode: CropBorderMode) => {
+      setLocalCropBorders(mode);
+      onChangeCropBorders?.(mode);
+    },
+    [onChangeCropBorders]
+  );
+
   const handleOpenSettings = useCallback(() => {
     setSettingsOpen(true);
   }, []);
@@ -650,6 +670,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           backgroundColor={bgHex}
           sidePadding={webtoonSidePadding}
           panelGap={webtoonGap}
+          cropBorders={localCropBorders}
           isLoadingNextChapter={isLoadingNextChapter}
           onPageChange={handlePageChange}
           onToggleHud={handleToggleHud}
@@ -671,6 +692,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           autoNextChapter={localAutoNext}
           tapZonesEnabled={localTapZones}
           backgroundColor={bgHex}
+          cropBorders={localCropBorders}
           isLoadingNextChapter={isLoadingNextChapter}
           onPageChange={handlePageChange}
           onToggleHud={handleToggleHud}
@@ -728,6 +750,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         tintPreset={localTintPreset}
         autoScrollEnabled={localAutoScrollEnabled}
         autoScrollSpeed={localAutoScrollSpeed}
+        cropBorders={localCropBorders}
         onClose={handleCloseSettings}
         onChangeReadingMode={handleChangeReadingMode}
         onChangePreloadCount={handleChangePreloadCount}
@@ -739,6 +762,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         onChangeTintPreset={handleChangeTintPreset}
         onChangeAutoScrollEnabled={handleChangeAutoScrollEnabled}
         onChangeAutoScrollSpeed={handleChangeAutoScrollSpeed}
+        onChangeCropBorders={handleChangeCropBorders}
       />
     </View>
   );

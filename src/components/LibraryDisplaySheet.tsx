@@ -91,6 +91,7 @@ export function LibraryDisplaySheet({
 
   const hasActiveFilters =
     displaySettings.filterUnreadOnly ||
+    displaySettings.filterDownloadedOnly ||
     displaySettings.filterStatus !== 'all' ||
     displaySettings.filterSourceId !== null;
 
@@ -222,6 +223,26 @@ export function LibraryDisplaySheet({
                 ios_backgroundColor={colors.border}
               />
             </View>
+
+            <View style={styles.switchDivider} />
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchLabelWrap}>
+                <Text style={styles.switchTitle}>Downloaded Only</Text>
+                <Text style={styles.switchSub}>
+                  Show only series with offline chapters
+                </Text>
+              </View>
+              <Switch
+                value={displaySettings.filterDownloadedOnly}
+                onValueChange={(filterDownloadedOnly) =>
+                  void updateDisplaySettings({ filterDownloadedOnly })
+                }
+                trackColor={{ false: colors.border, true: accentColor }}
+                thumbColor="#FFFFFF"
+                ios_backgroundColor={colors.border}
+              />
+            </View>
           </View>
 
           <View style={styles.subControl}>
@@ -337,6 +358,26 @@ export function LibraryDisplaySheet({
                 value={displaySettings.showSourceBadge}
                 onValueChange={(showSourceBadge) =>
                   void updateDisplaySettings({ showSourceBadge })
+                }
+                trackColor={{ false: colors.border, true: accentColor }}
+                thumbColor="#FFFFFF"
+                ios_backgroundColor={colors.border}
+              />
+            </View>
+
+            <View style={styles.switchDivider} />
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchLabelWrap}>
+                <Text style={styles.switchTitle}>Show Downloaded Badge</Text>
+                <Text style={styles.switchSub}>
+                  Display green offline chapter count on covers
+                </Text>
+              </View>
+              <Switch
+                value={displaySettings.showDownloadedBadge}
+                onValueChange={(showDownloadedBadge) =>
+                  void updateDisplaySettings({ showDownloadedBadge })
                 }
                 trackColor={{ false: colors.border, true: accentColor }}
                 thumbColor="#FFFFFF"

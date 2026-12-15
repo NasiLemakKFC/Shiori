@@ -14,6 +14,7 @@ import {
   type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  PixelRatio,
   Pressable,
   StyleSheet,
   Text,
@@ -44,6 +45,8 @@ import { colors, layout, radii, spacing } from '../../theme/tokens';
 
 export type ChapterSummary = Pick<Chapter, 'id' | 'title' | 'chapterNumber'>;
 
+export type CropBorderMode = 'off' | 'seamless' | 'strong';
+
 export interface ReaderChapterChunk {
   chapter: ChapterSummary;
   pages: readonly PageImage[];
@@ -51,6 +54,9 @@ export interface ReaderChapterChunk {
 }
 
 const DEFAULT_PANEL_ASPECT_RATIO = 1.45;
+const SEAMLESS_VERTICAL_CROP_PX = 2;
+const STRONG_HORIZONTAL_SCALE = 1.07;
+const STRONG_VERTICAL_CROP_PX = 3;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 2.5;
 const DOUBLE_TAP_ZOOM = 2;
@@ -179,6 +185,8 @@ export interface WebtoonReaderProps {
   sidePadding?: number;
   /** Optional vertical gap between panels in pixels (defaults to 0) */
   panelGap?: number;
+  /** Border crop & seamless webtoon stitch mode (defaults to 'seamless') */
+  cropBorders?: CropBorderMode;
   /** True while the next chapter is actively being fetched */
   isLoadingNextChapter?: boolean;
   onPageChange?: (pageIndex: number) => void;
@@ -196,12 +204,20 @@ interface WebtoonPanelItemProps {
   page: PageImage;
   panelWidth: number;
   panelGap: number;
+  cropBorders: CropBorderMode;
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
 }
 
 const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
-  ({ page, panelWidth, panelGap, sharedHeaders, backgroundColor }) => {
+  ({
+    page,
+    panelWidth,
+    panelGap,
+    cropBorders,
+    sharedHeaders,
+    backgroundColor,
+  }) => {
     const [ratio, setRatio] = useState<number>(() => getInitialRatio(page));
     const [isLoaded, setIsLoaded] = useState<boolean>(
       () =>
@@ -262,7 +278,78 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
       setRetryToken((n) => n + 1);
     }, []);
 
-    const panelHeight = Math.max(1, Math.round(panelWidth * ratio));
+    const layoutMetrics = useMemo(() => {
+      if (cropBorders === 'off') {
+        const height = Math.max(1, Math.round(panelWidth * ratio));
+        return {
+          containerHeight: height,
+          marginBottom: panelGap,
+          contentFit: 'contain' as const,
+          imageStyle: styles.panelImage,
+        };
+      }
+
+      if (cropBorders === 'strong') {
+        const overscanWidth = PixelRatio.roundToNearestPixel(
+          panelWidth * STRONG_HORIZONTAL_SCALE
+        );
+        const snappedImageHeight = Math.max(
+          1,
+          Math.floor(PixelRatio.roundToNearestPixel(overscanWidth * ratio))
+        );
+        const verticalTrim =
+          snappedImageHeight > STRONG_VERTICAL_CROP_PX * 8
+            ? STRONG_VERTICAL_CROP_PX
+            : 0;
+        const containerHeight = Math.max(
+          1,
+          snappedImageHeight - verticalTrim * 2
+        );
+        const leftOffset = -PixelRatio.roundToNearestPixel(
+          (overscanWidth - panelWidth) / 2
+        );
+        return {
+          containerHeight,
+          marginBottom: panelGap === 0 && !hasError ? -2 : panelGap,
+          contentFit: 'cover' as const,
+          imageStyle: {
+            position: 'absolute' as const,
+            top: -verticalTrim,
+            left: leftOffset,
+            width: overscanWidth,
+            height: snappedImageHeight,
+          },
+        };
+      }
+
+      // 'seamless': pixel-snapped integer height + 2px top/bottom trim + -1px stitch overlap
+      const snappedBaseHeight = Math.max(
+        1,
+        Math.floor(PixelRatio.roundToNearestPixel(panelWidth * ratio))
+      );
+      const verticalTrim =
+        snappedBaseHeight > SEAMLESS_VERTICAL_CROP_PX * 8
+          ? SEAMLESS_VERTICAL_CROP_PX
+          : 0;
+      const containerHeight = Math.max(
+        1,
+        snappedBaseHeight - verticalTrim * 2
+      );
+      return {
+        containerHeight,
+        marginBottom: panelGap === 0 && !hasError ? -1 : panelGap,
+        contentFit: (panelGap === 0 ? 'cover' : 'contain') as
+          | 'cover'
+          | 'contain',
+        imageStyle: {
+          position: 'absolute' as const,
+          top: -verticalTrim,
+          left: 0,
+          width: panelWidth,
+          height: snappedBaseHeight,
+        },
+      };
+    }, [cropBorders, panelWidth, ratio, panelGap, hasError]);
 
     return (
       <View
@@ -270,8 +357,8 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
           styles.panelContainer,
           {
             width: panelWidth,
-            height: panelHeight,
-            marginBottom: panelGap,
+            height: layoutMetrics.containerHeight,
+            marginBottom: layoutMetrics.marginBottom,
             backgroundColor,
           },
         ]}
@@ -295,17 +382,19 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
           </Pressable>
         ) : (
           <>
-            <Image
-              key={retryToken}
-              source={imageSource}
-              style={styles.panelImage}
-              contentFit="contain"
-              cachePolicy="memory-disk"
-              recyclingKey={page.imageUrl}
-              transition={0}
-              onLoad={handleLoad}
-              onError={handleError}
-            />
+            <View style={styles.panelCropFrame}>
+              <Image
+                key={retryToken}
+                source={imageSource}
+                style={layoutMetrics.imageStyle}
+                contentFit={layoutMetrics.contentFit}
+                cachePolicy="memory-disk"
+                recyclingKey={page.imageUrl}
+                transition={0}
+                onLoad={handleLoad}
+                onError={handleError}
+              />
+            </View>
             {!isLoaded ? (
               <View style={styles.panelPlaceholder} pointerEvents="none">
                 <ActivityIndicator size="small" color={colors.textMuted} />
@@ -373,6 +462,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       backgroundColor = colors.readerBlack,
       sidePadding = 0,
       panelGap = 0,
+      cropBorders = 'seamless',
       isLoadingNextChapter = false,
       onPageChange,
       onToggleHud,
@@ -382,7 +472,10 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
   ) => {
     const { width: screenWidth, height: screenHeight } = useWindowDimensions();
     const insets = useSafeAreaInsets();
-    const panelWidth = Math.max(1, screenWidth - sidePadding * 2);
+    const panelWidth = Math.max(
+      1,
+      PixelRatio.roundToNearestPixel(screenWidth - sidePadding * 2)
+    );
 
     const isContinuousMode = Boolean(
       continuousScroll && chaptersStream && chaptersStream.length > 0
@@ -1085,12 +1178,13 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             page={item.page}
             panelWidth={panelWidth}
             panelGap={panelGap}
+            cropBorders={cropBorders}
             sharedHeaders={item.headers}
             backgroundColor={backgroundColor}
           />
         );
       },
-      [panelWidth, panelGap, backgroundColor]
+      [panelWidth, panelGap, cropBorders, backgroundColor]
     );
 
     const handleToggleAutoScrollPause = useCallback(() => {
@@ -1409,6 +1503,10 @@ const styles = StyleSheet.create({
   panelContainer: {
     overflow: 'hidden',
     alignSelf: 'center',
+  },
+  panelCropFrame: {
+    flex: 1,
+    overflow: 'hidden',
   },
   panelImage: {
     width: '100%',

@@ -22,6 +22,69 @@ export function buildAnilistAuthorizeUrl(clientId: string): string {
   return `https://anilist.co/api/v2/oauth/authorize?${params.toString()}`;
 }
 
+/**
+ * Extracts a clean AniList JWT access token from either a raw JWT string
+ * or a full OAuth redirect URL containing `#access_token=...`.
+ */
+export function extractAnilistToken(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return '';
+  }
+
+  const withoutBearer = trimmed.replace(/^Bearer\s+/i, '').trim();
+
+  // Check URL hash fragment (e.g. https://anilist.co/api/v2/oauth/pin#access_token=...&token_type=Bearer)
+  const hashIndex = withoutBearer.indexOf('#');
+  if (hashIndex !== -1) {
+    const hashParams = new URLSearchParams(withoutBearer.slice(hashIndex + 1));
+    const hashToken = hashParams.get('access_token');
+    if (hashToken && hashToken.trim().length > 0) {
+      return hashToken.trim();
+    }
+  }
+
+  // Check URL query string (e.g. ?access_token=...)
+  const queryIndex = withoutBearer.indexOf('?');
+  if (queryIndex !== -1) {
+    const queryEnd = hashIndex > queryIndex ? hashIndex : withoutBearer.length;
+    const queryParams = new URLSearchParams(
+      withoutBearer.slice(queryIndex + 1, queryEnd),
+    );
+    const queryToken = queryParams.get('access_token');
+    if (queryToken && queryToken.trim().length > 0) {
+      return queryToken.trim();
+    }
+  }
+
+  // Check raw fragment/param string (e.g. access_token=eyJ...&token_type=Bearer)
+  if (/(?:^|&)access_token=/i.test(withoutBearer)) {
+    const directParams = new URLSearchParams(withoutBearer);
+    const directToken = directParams.get('access_token');
+    if (directToken && directToken.trim().length > 0) {
+      return directToken.trim();
+    }
+  }
+
+  // Fallback regex for any embedded access_token=... segment
+  const regexMatch = withoutBearer.match(/(?:^|[#?&])access_token=([^&\s]+)/i);
+  if (regexMatch?.[1]) {
+    try {
+      return decodeURIComponent(regexMatch[1]).trim();
+    } catch {
+      return regexMatch[1].trim();
+    }
+  }
+
+  // If the user pasted an HTTP(S) URL without an access_token param, don't treat the URL as a token
+  if (/^https?:\/\//i.test(withoutBearer)) {
+    return '';
+  }
+
+  // Raw JWT token (strip accidental line breaks or spaces from copying)
+  return withoutBearer.replace(/\s+/g, '');
+}
+
 type AniListMediaListStatus =
   | 'CURRENT'
   | 'COMPLETED'
@@ -118,9 +181,11 @@ export async function verifyAndStoreAnilistToken(
   accessToken: string,
   clientId?: string,
 ): Promise<StoredTrackerAuth> {
-  const cleanedToken = accessToken.trim();
+  const cleanedToken = extractAnilistToken(accessToken);
   if (!cleanedToken) {
-    throw new Error('AniList access token is empty.');
+    throw new Error(
+      'Could not find an AniList access token. Paste the token from the PIN page or the full #access_token=... URL.',
+    );
   }
 
   const data = await anilistGraphql<ViewerData>(

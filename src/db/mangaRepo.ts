@@ -289,10 +289,14 @@ export async function upsertManga(input: UpsertMangaInput): Promise<LibraryManga
         ],
       );
 
-      // Keep reading_history privacy synchronized if isPrivate changed here
+      // Keep reading_history & downloaded_chapters privacy synchronized if isPrivate changed here
       if (nextIsPrivate !== existing.is_private) {
         await txn.runAsync(
           'UPDATE reading_history SET is_private = ? WHERE manga_id = ?',
+          [nextIsPrivate, mangaKey],
+        );
+        await txn.runAsync(
+          'UPDATE downloaded_chapters SET is_private = ? WHERE manga_id = ?',
           [nextIsPrivate, mangaKey],
         );
         await txn.runAsync(
@@ -420,6 +424,10 @@ export async function setInLibrary(
         [nextIsPrivate, mangaKey],
       );
       await txn.runAsync(
+        'UPDATE downloaded_chapters SET is_private = ? WHERE manga_id = ?',
+        [nextIsPrivate, mangaKey],
+      );
+      await txn.runAsync(
         `DELETE FROM manga_categories
          WHERE manga_id = ?
            AND category_id IN (SELECT id FROM categories WHERE is_private != ?)`,
@@ -464,6 +472,11 @@ export async function setMangaPrivate(
 
     await txn.runAsync(
       'UPDATE reading_history SET is_private = ? WHERE manga_id = ?',
+      [privateFlag, mangaKey],
+    );
+
+    await txn.runAsync(
+      'UPDATE downloaded_chapters SET is_private = ? WHERE manga_id = ?',
       [privateFlag, mangaKey],
     );
 

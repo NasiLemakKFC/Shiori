@@ -40,6 +40,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import type { PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
+import type { CropBorderMode } from './WebtoonReader';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
@@ -86,6 +87,8 @@ export interface MangaRtlReaderProps {
   tapZonesEnabled?: boolean;
   /** Reader canvas background color (defaults to true OLED #000000) */
   backgroundColor?: string;
+  /** Border crop mode for trimming page margins (defaults to 'seamless') */
+  cropBorders?: CropBorderMode;
   /** True while the next chapter is actively being fetched */
   isLoadingNextChapter?: boolean;
   onPageChange?: (pageIndex: number) => void;
@@ -107,6 +110,7 @@ interface ZoomableMangaPageProps {
   resetToken: number;
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
+  cropBorders: CropBorderMode;
   tapZonesEnabled: boolean;
   onZoomStateChange: (zoomed: boolean) => void;
   onTapNext: () => void;
@@ -123,6 +127,7 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     resetToken,
     sharedHeaders,
     backgroundColor,
+    cropBorders,
     tapZonesEnabled,
     onZoomStateChange,
     onTapNext,
@@ -379,6 +384,9 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
       setRetryToken((n) => n + 1);
     }, []);
 
+    const cropScale =
+      cropBorders === 'strong' ? 1.06 : cropBorders === 'seamless' ? 1.02 : 1;
+
     return (
       <View style={[styles.pageFrame, { width, height, backgroundColor }]}>
         <GestureDetector gesture={composedGesture}>
@@ -402,23 +410,30 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
               </Pressable>
             ) : (
               <>
-                <Image
-                  key={retryToken}
-                  source={imageSource}
-                  style={styles.pageImage}
-                  contentFit="contain"
-                  cachePolicy="memory-disk"
-                  recyclingKey={page.imageUrl}
-                  transition={0}
-                  onLoad={() => {
-                    setIsLoaded(true);
-                    setHasError(false);
-                  }}
-                  onError={() => {
-                    setIsLoaded(true);
-                    setHasError(true);
-                  }}
-                />
+                <View style={styles.pageCropViewport}>
+                  <Image
+                    key={retryToken}
+                    source={imageSource}
+                    style={[
+                      styles.pageImage,
+                      cropScale !== 1
+                        ? { transform: [{ scale: cropScale }] }
+                        : null,
+                    ]}
+                    contentFit="contain"
+                    cachePolicy="memory-disk"
+                    recyclingKey={page.imageUrl}
+                    transition={0}
+                    onLoad={() => {
+                      setIsLoaded(true);
+                      setHasError(false);
+                    }}
+                    onError={() => {
+                      setIsLoaded(true);
+                      setHasError(true);
+                    }}
+                  />
+                </View>
                 {!isLoaded ? (
                   <View style={styles.loadingOverlay} pointerEvents="none">
                     <ActivityIndicator size="small" color={colors.textMuted} />
@@ -452,6 +467,7 @@ export const MangaRtlReader = forwardRef<
       autoNextChapter = true,
       tapZonesEnabled = true,
       backgroundColor = colors.readerBlack,
+      cropBorders = 'seamless',
       isLoadingNextChapter = false,
       onPageChange,
       onToggleHud,
@@ -778,6 +794,7 @@ export const MangaRtlReader = forwardRef<
             resetToken={zoomResetToken}
             sharedHeaders={headers}
             backgroundColor={backgroundColor}
+            cropBorders={cropBorders}
             tapZonesEnabled={tapZonesEnabled}
             onZoomStateChange={setIsPageZoomed}
             onTapNext={handleTapNext}
@@ -790,6 +807,7 @@ export const MangaRtlReader = forwardRef<
         screenWidth,
         screenHeight,
         backgroundColor,
+        cropBorders,
         chapterLabel,
         hasNextChapter,
         nextChapterLabel,
@@ -847,6 +865,13 @@ const styles = StyleSheet.create({
   },
   pageCanvas: {
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pageCropViewport: {
+    width: '100%',
+    height: '100%',
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -38,6 +38,8 @@ export interface MangaCardProps {
   sourceId: string;
   sourceName?: string;
   unreadCount?: number;
+  downloadedCount?: number;
+  showDownloadedBadge?: boolean;
   isPrivate?: boolean;
   showPrivateBadge?: boolean;
   showSourceBadge?: boolean;
@@ -56,6 +58,8 @@ function MangaCardBase({
   sourceId,
   sourceName,
   unreadCount = 0,
+  downloadedCount = 0,
+  showDownloadedBadge = false,
   isPrivate = false,
   showPrivateBadge = false,
   showSourceBadge = false,
@@ -77,6 +81,9 @@ function MangaCardBase({
   }, [coverUrl, sourceId]);
 
   const formattedUnread = unreadCount > 999 ? '999+' : String(unreadCount);
+  const showDownloadedPill = showDownloadedBadge && downloadedCount > 0;
+  const formattedDownloaded =
+    downloadedCount > 999 ? '999+' : String(downloadedCount);
   const sourceMonogram = useMemo(
     () => (showSourceBadge ? getSourceMonogram(sourceId, sourceName) : ''),
     [showSourceBadge, sourceId, sourceName],
@@ -125,15 +132,28 @@ function MangaCardBase({
           ]}
         />
 
-        {/* Top-left unread badge */}
-        {unreadCount > 0 ? (
-          <View
-            style={[
-              styles.unreadBadge,
-              isPrivate ? styles.unreadBadgePrivate : styles.unreadBadgeNormal,
-            ]}
-          >
-            <Text style={styles.unreadBadgeText}>{formattedUnread}</Text>
+        {/* Top-left badges: unread count & downloaded count */}
+        {unreadCount > 0 || showDownloadedPill ? (
+          <View style={styles.topLeftStack}>
+            {unreadCount > 0 ? (
+              <View
+                style={[
+                  styles.unreadBadge,
+                  isPrivate
+                    ? styles.unreadBadgePrivate
+                    : styles.unreadBadgeNormal,
+                ]}
+              >
+                <Text style={styles.unreadBadgeText}>{formattedUnread}</Text>
+              </View>
+            ) : null}
+            {showDownloadedPill ? (
+              <View style={styles.downloadedBadge}>
+                <Text style={styles.downloadedBadgeText}>
+                  {formattedDownloaded}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -245,10 +265,15 @@ const styles = StyleSheet.create({
   innerFramePrivate: {
     borderColor: 'rgba(168, 85, 247, 0.25)',
   },
-  unreadBadge: {
+  topLeftStack: {
     position: 'absolute',
     top: spacing.xs + 2,
     left: spacing.xs + 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  unreadBadge: {
     minWidth: 22,
     height: 20,
     paddingHorizontal: 6,
@@ -273,6 +298,28 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: colors.unreadBadgeText,
+    fontVariant: ['tabular-nums'],
+  },
+  downloadedBadge: {
+    minWidth: 22,
+    height: 20,
+    paddingHorizontal: 6,
+    borderRadius: radii.sm - 2,
+    backgroundColor: colors.downloadedBadgeBg,
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.4,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  downloadedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.downloadedBadgeText,
     fontVariant: ['tabular-nums'],
   },
   topRightStack: {

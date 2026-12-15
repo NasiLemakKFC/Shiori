@@ -20,6 +20,7 @@ export const TABLES = {
   SOURCE_COOKIES: 'source_cookies',
   APP_SETTINGS: 'app_settings',
   MANGA_TRACKERS: 'manga_trackers',
+  DOWNLOADED_CHAPTERS: 'downloaded_chapters',
 } as const;
 
 export const PRAGMA_STATEMENTS: readonly string[] = [
@@ -136,6 +137,29 @@ export const CREATE_TABLE_STATEMENTS: readonly string[] = [
     UNIQUE(manga_id, tracker_id),
     FOREIGN KEY (manga_id) REFERENCES manga(id) ON DELETE CASCADE
   );`,
+
+  `CREATE TABLE IF NOT EXISTS downloaded_chapters (
+    id TEXT PRIMARY KEY NOT NULL,
+    manga_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_manga_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    chapter_title TEXT NOT NULL,
+    chapter_number REAL NOT NULL DEFAULT 0,
+    manga_title TEXT NOT NULL,
+    manga_cover_url TEXT NOT NULL DEFAULT '',
+    is_private INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'queued',
+    page_count INTEGER NOT NULL DEFAULT 0,
+    downloaded_pages INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    local_dir TEXT NOT NULL DEFAULT '',
+    page_files_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT,
+    downloaded_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(manga_id, chapter_id)
+  );`,
 ];
 
 export const CREATE_INDEX_STATEMENTS: readonly string[] = [
@@ -176,6 +200,13 @@ export const CREATE_INDEX_STATEMENTS: readonly string[] = [
 
   `CREATE INDEX IF NOT EXISTS idx_manga_trackers_pending
    ON manga_trackers (pending_sync);`,
+
+  // Offline downloads isolated by privacy flag and manga
+  `CREATE INDEX IF NOT EXISTS idx_downloaded_chapters_private_status
+   ON downloaded_chapters (is_private, status, downloaded_at DESC);`,
+
+  `CREATE INDEX IF NOT EXISTS idx_downloaded_chapters_manga_status
+   ON downloaded_chapters (manga_id, status);`,
 ];
 
 /**

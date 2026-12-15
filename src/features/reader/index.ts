@@ -7,6 +7,7 @@ export {
 export {
   WebtoonReader,
   type ChapterSummary,
+  type CropBorderMode,
   type ReaderChapterChunk,
   type WebtoonReaderProps,
   type WebtoonReaderHandle,

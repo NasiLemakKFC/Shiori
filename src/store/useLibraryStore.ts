@@ -18,6 +18,7 @@ import {
 } from '../db/mangaRepo';
 import { getSetting, setSetting } from '../db/settingsRepo';
 import type { Category, LibraryManga, ReadingMode } from '../types/manga';
+import { useDownloadStore } from './useDownloadStore';
 import { useHistoryStore } from './useHistoryStore';
 import { onVaultLock, useVaultStore } from './useVaultStore';
 
@@ -38,9 +39,11 @@ export interface LibraryDisplaySettings {
   sortBy: LibrarySortBy;
   sortAsc: boolean;
   filterUnreadOnly: boolean;
+  filterDownloadedOnly: boolean;
   filterStatus: LibraryFilterStatus;
   filterSourceId: string | null;
   showSourceBadge: boolean;
+  showDownloadedBadge: boolean;
   showQuickResume: boolean;
 }
 
@@ -50,9 +53,11 @@ export const DEFAULT_LIBRARY_DISPLAY_SETTINGS: LibraryDisplaySettings = {
   sortBy: 'lastRead',
   sortAsc: false,
   filterUnreadOnly: false,
+  filterDownloadedOnly: false,
   filterStatus: 'all',
   filterSourceId: null,
   showSourceBadge: true,
+  showDownloadedBadge: true,
   showQuickResume: true,
 };
 
@@ -147,6 +152,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     const next: LibraryDisplaySettings = {
       ...get().displaySettings,
       filterUnreadOnly: false,
+      filterDownloadedOnly: false,
       filterStatus: 'all',
       filterSourceId: null,
     };
@@ -233,6 +239,12 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       updated = await setInLibrary(manga.sourceId, rawId, false);
     }
 
+    if (updated && (!existing || updated.isPrivate !== existing.isPrivate)) {
+      await useDownloadStore
+        .getState()
+        .syncMangaPrivacy(manga.sourceId, rawId, updated.isPrivate);
+    }
+
     await get().loadLibrary(false);
     if (useVaultStore.getState().isUnlocked) {
       await get().loadLibrary(true);
@@ -243,6 +255,9 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   moveToVault: async (sourceId, mangaId, isPrivate) => {
     const updated = await setMangaPrivate(sourceId, mangaId, isPrivate);
+    await useDownloadStore
+      .getState()
+      .syncMangaPrivacy(sourceId, mangaId, isPrivate);
 
     await get().loadLibrary(false);
     await useHistoryStore.getState().loadHistory(false);
