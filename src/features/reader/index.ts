@@ -6,6 +6,8 @@ export {
 
 export {
   WebtoonReader,
+  type ChapterSummary,
+  type ReaderChapterChunk,
   type WebtoonReaderProps,
   type WebtoonReaderHandle,
 } from './WebtoonReader';
@@ -15,6 +17,17 @@ export {
   type MangaRtlReaderProps,
   type MangaRtlReaderHandle,
 } from './MangaRtlReader';
+
+export {
+  ReaderOverlay,
+  type ReaderOverlayProps,
+  type ReaderTintPreset,
+} from './ReaderOverlay';
+
+export {
+  ChapterDrawerModal,
+  type ChapterDrawerModalProps,
+} from './ChapterDrawerModal';
 
 export { ReaderHud, type ReaderHudProps } from './ReaderHud';
 
@@ -27,5 +40,4 @@ export {
 export {
   ReaderContainer,
   type ReaderContainerProps,
-  type ChapterSummary,
 } from './ReaderContainer';

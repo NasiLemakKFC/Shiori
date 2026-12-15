@@ -47,9 +47,11 @@ export {
 export {
   getChapters,
   getRecentUpdates,
+  getResumeChapter,
   markChapterProgress,
   markChapterRead,
   markChaptersRead,
+  markPreviousChaptersRead,
   setChapterBookmarked,
   upsertChapters,
 } from './chapterRepo';
@@ -57,6 +59,7 @@ export type { ChapterUpdateItem } from './chapterRepo';
 
 export {
   clearHistory,
+  deduplicateHistory,
   deleteHistoryEntry,
   getHistory,
   recordHistory,

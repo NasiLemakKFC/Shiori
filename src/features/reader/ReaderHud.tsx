@@ -42,6 +42,12 @@ export interface ReaderHudProps {
   onBack: () => void;
   onToggleReadingMode: () => void;
   onOpenSettings: () => void;
+  /** Optional handler to open the in-reader Chapters drawer */
+  onOpenChapters?: () => void;
+  /** Whether Webtoon auto-scroll is currently active */
+  autoScrollEnabled?: boolean;
+  /** Optional handler to toggle Webtoon auto-scroll */
+  onToggleAutoScroll?: () => void;
   /** Called when the user scrubs or taps the page scrubber (0-based index) */
   onSeekPage: (pageIndex: number) => void;
   onPrevChapter: () => void;
@@ -64,6 +70,9 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
   onBack,
   onToggleReadingMode,
   onOpenSettings,
+  onOpenChapters,
+  autoScrollEnabled = false,
+  onToggleAutoScroll,
   onSeekPage,
   onPrevChapter,
   onNextChapter,
@@ -469,7 +478,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
               </AnimatedPressable>
             </View>
 
-            {/* Page Readout + Direction Indicator */}
+            {/* Page Readout + Direction Indicator + Quick Actions */}
             <View style={styles.readoutRow}>
               <Text style={styles.directionHint}>
                 {isRtl ? 'RTL  ←' : 'Webtoon  ↓'}
@@ -479,7 +488,58 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                   ? `${displayHumanPage} / ${totalPages}`
                   : '-- / --'}
               </Text>
-              <View style={styles.readoutSpacer} />
+              <View style={styles.readoutActions}>
+                {readingMode === 'webtoon' && onToggleAutoScroll ? (
+                  <AnimatedPressable
+                    onPress={onToggleAutoScroll}
+                    hitSlop={layout.hitSlop}
+                    pressScale={0.9}
+                    haptic="light"
+                    style={[
+                      styles.readoutActionBtn,
+                      autoScrollEnabled && styles.readoutActionBtnActive,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      autoScrollEnabled
+                        ? 'Stop auto-scroll'
+                        : 'Start auto-scroll'
+                    }
+                  >
+                    <Ionicons
+                      name={
+                        autoScrollEnabled
+                          ? 'pause-circle'
+                          : 'play-circle-outline'
+                      }
+                      size={19}
+                      color={
+                        autoScrollEnabled
+                          ? colors.accent
+                          : colors.textSecondary
+                      }
+                    />
+                  </AnimatedPressable>
+                ) : null}
+
+                {onOpenChapters ? (
+                  <AnimatedPressable
+                    onPress={onOpenChapters}
+                    hitSlop={layout.hitSlop}
+                    pressScale={0.9}
+                    haptic="light"
+                    style={styles.readoutActionBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open chapters list"
+                  >
+                    <Ionicons
+                      name="list-outline"
+                      size={19}
+                      color={colors.textPrimary}
+                    />
+                  </AnimatedPressable>
+                ) : null}
+              </View>
             </View>
           </View>
         </BlurView>
@@ -670,7 +730,25 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
   },
-  readoutSpacer: {
-    width: 72,
+  readoutActions: {
+    minWidth: 72,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: spacing.xs,
+  },
+  readoutActionBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+  },
+  readoutActionBtnActive: {
+    backgroundColor: colors.accentMuted,
+    borderColor: 'rgba(91, 141, 239, 0.4)',
   },
 });

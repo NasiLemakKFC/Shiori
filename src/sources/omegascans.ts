@@ -3,6 +3,8 @@ import type {
   MangaDetails,
   MangaListResult,
   PageImage,
+  SourceFilterConfig,
+  SourceFilterOption,
   SourceFilterOptions,
   SourceManga,
 } from '../types/manga';
@@ -76,7 +78,109 @@ interface OmegaChapterPagesResponse {
   } | null;
 }
 
+interface OmegaTagItem {
+  id: number;
+  name: string;
+}
+
+type OmegaTagsResponse = OmegaTagItem[] | { data?: OmegaTagItem[] };
+
+const OMEGA_SORTS: SourceFilterOption[] = [
+  { value: 'total_views', label: 'Popular' },
+  { value: 'latest', label: 'Latest' },
+  { value: 'updated_at', label: 'Updated' },
+  { value: 'created_at', label: 'Newest' },
+  { value: 'rating', label: 'Rating' },
+  { value: 'title', label: 'Title' },
+];
+
+const OMEGA_STATUSES: SourceFilterOption[] = [
+  { value: 'Ongoing', label: 'Ongoing' },
+  { value: 'Completed', label: 'Completed' },
+  { value: 'Hiatus', label: 'Hiatus' },
+  { value: 'Dropped', label: 'Dropped' },
+];
+
+const OMEGA_TYPES: SourceFilterOption[] = [
+  { value: 'Comic', label: 'Comic' },
+  { value: 'Novel', label: 'Novel' },
+];
+
+const OMEGA_FALLBACK_GENRES: SourceFilterOption[] = [
+  { value: '1', label: 'Romance' },
+  { value: '2', label: 'Drama' },
+  { value: '3', label: 'Fantasy' },
+  { value: '8', label: 'Harem' },
+  { value: '16', label: 'MILF' },
+];
+
+const OMEGA_SORT_MAP: Record<string, string> = {
+  popular: 'total_views',
+  total_views: 'total_views',
+  latest: 'latest',
+  updated: 'updated_at',
+  updated_at: 'updated_at',
+  new: 'created_at',
+  created_at: 'created_at',
+  rating: 'rating',
+  title: 'title',
+};
+
+const OMEGA_STATUS_MAP: Record<string, string> = {
+  ongoing: 'Ongoing',
+  completed: 'Completed',
+  hiatus: 'Hiatus',
+  dropped: 'Dropped',
+  cancelled: 'Dropped',
+  canceled: 'Dropped',
+};
+
+const OMEGA_TYPE_MAP: Record<string, string> = {
+  comic: 'Comic',
+  manhwa: 'Comic',
+  manga: 'Comic',
+  manhua: 'Comic',
+  webtoon: 'Comic',
+  novel: 'Novel',
+};
+
+let cachedTags: SourceFilterOption[] | null = null;
 const seriesIdCache = new Map<string, number>();
+
+async function fetchOmegaTags(): Promise<SourceFilterOption[]> {
+  if (cachedTags) {
+    return cachedTags;
+  }
+  try {
+    const raw = await sourceFetchJson<OmegaTagsResponse>(
+      SOURCE_ID,
+      `${API_BASE_URL}/tags`,
+      apiOptions()
+    );
+    const list = Array.isArray(raw) ? raw : raw?.data ?? [];
+    const seen = new Set<string>();
+    const options: SourceFilterOption[] = [];
+    for (const tag of list) {
+      if (typeof tag?.id !== 'number' || !Number.isFinite(tag.id)) {
+        continue;
+      }
+      const value = String(tag.id);
+      const label = decodeHtmlEntities(tag.name ?? '').trim();
+      if (!label || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      options.push({ value, label });
+    }
+    if (options.length > 0) {
+      cachedTags = options;
+      return options;
+    }
+  } catch {
+    // Fall back to known tags if offline or blocked.
+  }
+  return OMEGA_FALLBACK_GENRES;
+}
 
 function extractSeriesSlug(mangaIdOrUrl: string): string {
   const trimmed = mangaIdOrUrl.trim().replace(/\/+$/, '');
@@ -162,21 +266,35 @@ function apiOptions(challengePath = '/') {
   };
 }
 
+interface OmegaQueryParams {
+  orderBy: string;
+  orderDirection?: 'asc' | 'desc';
+  query?: string;
+  status?: string;
+  seriesType?: string;
+  tagIds?: number[];
+}
+
 async function fetchSeriesList(
-  orderBy: 'total_views' | 'latest',
   page: number,
-  query?: string
+  options: OmegaQueryParams
 ): Promise<MangaListResult> {
   const safePage = Math.max(1, page);
   const params = [
     `page=${safePage}`,
     `perPage=${PER_PAGE}`,
-    `orderBy=${orderBy}`,
-    'orderDirection=desc',
-    'series_type=Comic',
+    `orderBy=${encodeURIComponent(options.orderBy)}`,
+    `orderDirection=${options.orderDirection === 'asc' ? 'asc' : 'desc'}`,
+    `series_type=${encodeURIComponent(options.seriesType ?? 'Comic')}`,
   ];
-  if (query && query.trim().length > 0) {
-    params.push(`query_string=${encodeURIComponent(query.trim())}`);
+  if (options.query && options.query.trim().length > 0) {
+    params.push(`query_string=${encodeURIComponent(options.query.trim())}`);
+  }
+  if (options.status) {
+    params.push(`status=${encodeURIComponent(options.status)}`);
+  }
+  if (options.tagIds && options.tagIds.length > 0) {
+    params.push(`tags_ids=${encodeURIComponent(JSON.stringify(options.tagIds))}`);
   }
 
   const url = `${API_BASE_URL}/query?${params.join('&')}`;
@@ -211,11 +329,11 @@ export const omegaScansSource: MangaSource = {
   supportsCloudflareWebView: true,
 
   async getPopular(page = 1): Promise<MangaListResult> {
-    return fetchSeriesList('total_views', page);
+    return fetchSeriesList(page, { orderBy: 'total_views', orderDirection: 'desc' });
   },
 
   async getLatest(page = 1): Promise<MangaListResult> {
-    return fetchSeriesList('latest', page);
+    return fetchSeriesList(page, { orderBy: 'latest', orderDirection: 'desc' });
   },
 
   async search(
@@ -224,10 +342,52 @@ export const omegaScansSource: MangaSource = {
     filters?: SourceFilterOptions
   ): Promise<MangaListResult> {
     const orderBy =
-      filters?.sort === 'latest' || filters?.sort === 'updated'
-        ? 'latest'
-        : 'total_views';
-    return fetchSeriesList(orderBy, page, query);
+      (filters?.sort
+        ? OMEGA_SORT_MAP[filters.sort.toLowerCase().trim()]
+        : undefined) ?? 'total_views';
+    const orderDirection = filters?.order === 'asc' ? 'asc' : 'desc';
+    const status = filters?.status
+      ? OMEGA_STATUS_MAP[filters.status.toLowerCase().trim()]
+      : undefined;
+    const seriesType =
+      (filters?.type
+        ? OMEGA_TYPE_MAP[filters.type.toLowerCase().trim()]
+        : undefined) ?? 'Comic';
+
+    const tagIds: number[] = [];
+    if (filters?.genres && filters.genres.length > 0) {
+      const seen = new Set<number>();
+      for (const raw of filters.genres) {
+        const parsed = Number.parseInt(raw.trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0 && !seen.has(parsed)) {
+          seen.add(parsed);
+          tagIds.push(parsed);
+        }
+      }
+    }
+
+    return fetchSeriesList(page, {
+      orderBy,
+      orderDirection,
+      query,
+      status,
+      seriesType,
+      tagIds: tagIds.length > 0 ? tagIds : undefined,
+    });
+  },
+
+  async getFilterConfig(): Promise<SourceFilterConfig> {
+    const genres = await fetchOmegaTags();
+    return {
+      supportsQuery: true,
+      supportsOrder: true,
+      supportsExcludeGenres: false,
+      sorts: OMEGA_SORTS,
+      statuses: OMEGA_STATUSES,
+      types: OMEGA_TYPES,
+      genres,
+      defaultSort: 'total_views',
+    };
   },
 
   async getMangaDetails(mangaIdOrUrl: string): Promise<MangaDetails> {

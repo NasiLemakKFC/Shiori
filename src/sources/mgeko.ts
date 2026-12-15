@@ -5,6 +5,8 @@ import type {
   MangaDetails,
   MangaListResult,
   PageImage,
+  SourceFilterConfig,
+  SourceFilterOption,
   SourceFilterOptions,
   SourceManga,
 } from '../types/manga';
@@ -30,6 +32,125 @@ interface MgekoBrowseResponse {
   total_results?: number;
   page?: number;
   num_pages?: number;
+}
+
+const MGEKO_SORTS: SourceFilterOption[] = [
+  { value: 'popular_all_time', label: 'Popular (All Time)' },
+  { value: 'latest', label: 'Latest' },
+  { value: 'popular_daily', label: 'Popular (Daily)' },
+  { value: 'popular_weekly', label: 'Popular (Weekly)' },
+  { value: 'popular_monthly', label: 'Popular (Monthly)' },
+  { value: 'recently_added', label: 'Recently Added' },
+  { value: 'rating', label: 'Rating' },
+  { value: 'az', label: 'A–Z' },
+  { value: 'za', label: 'Z–A' },
+];
+
+const MGEKO_STATUSES: SourceFilterOption[] = [
+  { value: 'ongoing', label: 'Ongoing' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'hiatus', label: 'Hiatus' },
+];
+
+const MGEKO_TYPES: SourceFilterOption[] = [
+  { value: 'manhwa', label: 'Manhwa' },
+  { value: 'manga', label: 'Manga' },
+  { value: 'manhua', label: 'Manhua' },
+  { value: 'webtoon', label: 'Webtoon' },
+];
+
+const MGEKO_FALLBACK_GENRES: SourceFilterOption[] = [
+  'Action',
+  'Adventure',
+  'Comedy',
+  'Drama',
+  'Ecchi',
+  'Fantasy',
+  'Gender Bender',
+  'Harem',
+  'Historical',
+  'Horror',
+  'Isekai',
+  'Josei',
+  'Magic',
+  'Martial Arts',
+  'Mature',
+  'Mecha',
+  'Mystery',
+  'Psychological',
+  'Reincarnation',
+  'Romance',
+  'School Life',
+  'Sci-Fi',
+  'Seinen',
+  'Shoujo',
+  'Shounen',
+  'Slice of Life',
+  'Sports',
+  'Supernatural',
+  'Thriller',
+  'Tragedy',
+].map((name) => ({ value: name, label: name }));
+
+const MGEKO_SORT_MAP: Record<string, string> = {
+  popular: 'popular_all_time',
+  popular_all_time: 'popular_all_time',
+  latest: 'latest',
+  updated: 'latest',
+  popular_daily: 'popular_daily',
+  popular_weekly: 'popular_weekly',
+  popular_monthly: 'popular_monthly',
+  new: 'recently_added',
+  recently_added: 'recently_added',
+  rating: 'rating',
+  title: 'az',
+  az: 'az',
+  za: 'za',
+};
+
+const MGEKO_STATUS_SET = new Set(['ongoing', 'completed', 'hiatus']);
+const MGEKO_TYPE_SET = new Set(['manga', 'manhwa', 'manhua', 'webtoon']);
+
+let cachedGenres: SourceFilterOption[] | null = null;
+
+async function fetchMgekoGenres(): Promise<SourceFilterOption[]> {
+  if (cachedGenres) {
+    return cachedGenres;
+  }
+  try {
+    const browseUrl = `${BASE_URL}/browse-comics/`;
+    const html = await sourceFetchText(SOURCE_ID, browseUrl, {
+      referer: `${BASE_URL}/`,
+      challengeUrl: browseUrl,
+    });
+    const root = parse(html);
+    const chips = root.querySelectorAll(
+      'button.chip--include[data-group="include_genres"]'
+    );
+    const seen = new Set<string>();
+    const options: SourceFilterOption[] = [];
+    for (const chip of chips) {
+      const value = decodeHtmlEntities(
+        chip.getAttribute('data-value') ?? ''
+      ).trim();
+      const label =
+        decodeHtmlEntities(chip.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim() || value;
+      if (!value || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      options.push({ value, label });
+    }
+    if (options.length > 0) {
+      cachedGenres = options;
+      return options;
+    }
+  } catch {
+    // Fall back to curated genres when offline or challenged.
+  }
+  return MGEKO_FALLBACK_GENRES;
 }
 
 function extractSlug(mangaIdOrUrl: string): string {
@@ -206,19 +327,65 @@ export const mgekoSource: MangaSource = {
     filters?: SourceFilterOptions
   ): Promise<MangaListResult> {
     const params: Record<string, string> = {};
-    if (query.trim().length > 0) {
-      params.q = query.trim();
+    const trimmedQuery = query.trim();
+    if (trimmedQuery.length > 0) {
+      params.q = trimmedQuery;
     }
     if (filters?.sort) {
-      const sortMap: Record<NonNullable<SourceFilterOptions['sort']>, string> = {
-        popular: 'popular_all_time',
-        latest: 'latest',
-        updated: 'latest',
-        rating: 'rating',
-      };
-      params.sort = sortMap[filters.sort];
+      const key = filters.sort.toLowerCase().trim();
+      const mappedSort =
+        key === 'title' && filters.order === 'desc'
+          ? 'za'
+          : MGEKO_SORT_MAP[key];
+      if (mappedSort) {
+        params.sort = mappedSort;
+      }
+    }
+    if (filters?.status) {
+      const normalizedStatus = filters.status.toLowerCase().trim();
+      if (MGEKO_STATUS_SET.has(normalizedStatus)) {
+        params.status = normalizedStatus;
+      }
+    }
+    if (filters?.type) {
+      const normalizedType = filters.type.toLowerCase().trim();
+      if (MGEKO_TYPE_SET.has(normalizedType)) {
+        params.type = normalizedType;
+      }
+    }
+    if (filters?.genres && filters.genres.length > 0) {
+      const included = Array.from(
+        new Set(filters.genres.map((g) => g.trim()).filter((g) => g.length > 0))
+      );
+      if (included.length > 0) {
+        params.include_genres = included.join(',');
+      }
+    }
+    if (filters?.excludeGenres && filters.excludeGenres.length > 0) {
+      const excluded = Array.from(
+        new Set(
+          filters.excludeGenres.map((g) => g.trim()).filter((g) => g.length > 0)
+        )
+      );
+      if (excluded.length > 0) {
+        params.exclude_genres = excluded.join(',');
+      }
     }
     return fetchBrowse(page, params);
+  },
+
+  async getFilterConfig(): Promise<SourceFilterConfig> {
+    const genres = await fetchMgekoGenres();
+    return {
+      supportsQuery: true,
+      supportsOrder: false,
+      supportsExcludeGenres: true,
+      sorts: MGEKO_SORTS,
+      statuses: MGEKO_STATUSES,
+      types: MGEKO_TYPES,
+      genres,
+      defaultSort: 'popular_all_time',
+    };
   },
 
   async getMangaDetails(mangaIdOrUrl: string): Promise<MangaDetails> {

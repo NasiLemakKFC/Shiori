@@ -16,15 +16,22 @@ import type {
 } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 import { usePagePreloader } from './usePagePreloader';
-import { WebtoonReader, type WebtoonReaderHandle } from './WebtoonReader';
+import {
+  WebtoonReader,
+  type ChapterSummary,
+  type ReaderChapterChunk,
+  type WebtoonReaderHandle,
+} from './WebtoonReader';
 import { MangaRtlReader, type MangaRtlReaderHandle } from './MangaRtlReader';
 import { ReaderHud } from './ReaderHud';
 import {
   ReaderSettingsSheet,
   type PreloadPageCount,
 } from './ReaderSettingsSheet';
+import { ReaderOverlay, type ReaderTintPreset } from './ReaderOverlay';
+import { ChapterDrawerModal } from './ChapterDrawerModal';
 
-export type ChapterSummary = Pick<Chapter, 'id' | 'title' | 'chapterNumber'>;
+export type { ChapterSummary };
 
 export interface ReaderContainerProps {
   /** Series title displayed in the top HUD bar */
@@ -43,6 +50,22 @@ export interface ReaderContainerProps {
   preloadCount?: number;
   /** Auto-transition to next chapter at end of strip/pages (defaults to true) */
   autoNextChapter?: boolean;
+  /** Enable true continuous multi-chapter webtoon streaming (defaults to true) */
+  continuousScroll?: boolean;
+  /** Ordered stream of loaded chapter chunks for continuous webtoon mode */
+  chaptersStream?: readonly ReaderChapterChunk[];
+  /** True while next chapter is being preloaded in continuous mode */
+  isPreloadingNextChapter?: boolean;
+  /** Full chapter list for the in-reader Chapters drawer */
+  chapters?: readonly Chapter[];
+  /** Extra-dim AMOLED overlay opacity 0..0.75 (defaults to 0) */
+  dimLevel?: number;
+  /** Pure-JS color tint overlay preset (defaults to 'none') */
+  tintPreset?: ReaderTintPreset;
+  /** Webtoon auto-scroll enabled (defaults to false) */
+  autoScrollEnabled?: boolean;
+  /** Webtoon auto-scroll speed on a 1..10 scale (defaults to 3) */
+  autoScrollSpeed?: number;
   /** Show subtle floating page badge while HUD is hidden (defaults to true) */
   showPageNumber?: boolean;
   /** Enable tap zones for scrolling/paging (defaults to true) */
@@ -67,6 +90,16 @@ export interface ReaderContainerProps {
   onBack: () => void;
   /** Fired whenever the user navigates to a new page (0-based pageIndex) */
   onPageChange?: (pageIndex: number, totalPages: number) => void;
+  /** Fired at >= 72% (or last 4 pages) of the last loaded chunk in continuous mode */
+  onPreloadNextChapter?: () => void;
+  /** Fired as the user scrolls across chapter dividers/pages in continuous mode */
+  onActiveChapterChange?: (
+    chapter: ChapterSummary,
+    pageIndex: number,
+    totalPagesInChapter: number
+  ) => void;
+  /** Fired when the user picks a chapter from the in-reader ChapterDrawerModal */
+  onSelectChapter?: (chapter: Chapter) => void;
   onRequestNextChapter?: () => void;
   onRequestPrevChapter?: () => void;
   onChangeReadingMode?: (mode: ReadingMode) => void;
@@ -74,6 +107,11 @@ export interface ReaderContainerProps {
   onChangeAutoNextChapter?: (enabled: boolean) => void;
   onChangeShowPageNumber?: (enabled: boolean) => void;
   onChangeTapZonesEnabled?: (enabled: boolean) => void;
+  onChangeContinuousScroll?: (enabled: boolean) => void;
+  onChangeDimLevel?: (level: number) => void;
+  onChangeTintPreset?: (preset: ReaderTintPreset) => void;
+  onChangeAutoScrollEnabled?: (enabled: boolean) => void;
+  onChangeAutoScrollSpeed?: (speed: number) => void;
 }
 
 function resolveBackgroundHex(preset: ReaderBackgroundColor): string {
@@ -117,6 +155,14 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   readingMode,
   preloadCount = 4,
   autoNextChapter = true,
+  continuousScroll = true,
+  chaptersStream,
+  isPreloadingNextChapter = false,
+  chapters,
+  dimLevel = 0,
+  tintPreset = 'none',
+  autoScrollEnabled = false,
+  autoScrollSpeed = 3,
   showPageNumber = true,
   tapZonesEnabled = true,
   backgroundColor = 'black',
@@ -130,6 +176,9 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   onRetryLoad,
   onBack,
   onPageChange,
+  onPreloadNextChapter,
+  onActiveChapterChange,
+  onSelectChapter,
   onRequestNextChapter,
   onRequestPrevChapter,
   onChangeReadingMode,
@@ -137,6 +186,11 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   onChangeAutoNextChapter,
   onChangeShowPageNumber,
   onChangeTapZonesEnabled,
+  onChangeContinuousScroll,
+  onChangeDimLevel,
+  onChangeTintPreset,
+  onChangeAutoScrollEnabled,
+  onChangeAutoScrollSpeed,
 }) => {
   // Local state mirrors props so settings stay responsive even if optional handlers are omitted
   const [localReadingMode, setLocalReadingMode] =
@@ -147,6 +201,15 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   const [localShowPageNum, setLocalShowPageNum] =
     useState<boolean>(showPageNumber);
   const [localTapZones, setLocalTapZones] = useState<boolean>(tapZonesEnabled);
+  const [localContinuousScroll, setLocalContinuousScroll] =
+    useState<boolean>(continuousScroll);
+  const [localDimLevel, setLocalDimLevel] = useState<number>(dimLevel);
+  const [localTintPreset, setLocalTintPreset] =
+    useState<ReaderTintPreset>(tintPreset);
+  const [localAutoScrollEnabled, setLocalAutoScrollEnabled] =
+    useState<boolean>(autoScrollEnabled);
+  const [localAutoScrollSpeed, setLocalAutoScrollSpeed] =
+    useState<number>(autoScrollSpeed);
 
   useEffect(() => {
     setLocalReadingMode(readingMode);
@@ -168,8 +231,55 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     setLocalTapZones(tapZonesEnabled);
   }, [tapZonesEnabled]);
 
+  useEffect(() => {
+    setLocalContinuousScroll(continuousScroll);
+  }, [continuousScroll]);
+
+  useEffect(() => {
+    setLocalDimLevel(dimLevel);
+  }, [dimLevel]);
+
+  useEffect(() => {
+    setLocalTintPreset(tintPreset);
+  }, [tintPreset]);
+
+  useEffect(() => {
+    setLocalAutoScrollEnabled(autoScrollEnabled);
+  }, [autoScrollEnabled]);
+
+  useEffect(() => {
+    setLocalAutoScrollSpeed(autoScrollSpeed);
+  }, [autoScrollSpeed]);
+
   const [hudVisible, setHudVisible] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [chapterDrawerOpen, setChapterDrawerOpen] = useState(false);
+
+  const isContinuousWebtoon = Boolean(
+    localReadingMode === 'webtoon' &&
+      localContinuousScroll &&
+      chaptersStream &&
+      chaptersStream.length > 0
+  );
+
+  const streamRootChapterId = chaptersStream?.[0]?.chapter.id ?? null;
+
+  const [streamActiveChapter, setStreamActiveChapter] =
+    useState<ChapterSummary | null>(null);
+  const [streamTotalPages, setStreamTotalPages] = useState<number | null>(null);
+
+  // Reset active stream override whenever the stream root changes
+  useEffect(() => {
+    setStreamActiveChapter(null);
+    setStreamTotalPages(null);
+  }, [streamRootChapterId]);
+
+  const displayedChapter =
+    isContinuousWebtoon && streamActiveChapter ? streamActiveChapter : chapter;
+  const displayedTotalPages =
+    isContinuousWebtoon && streamTotalPages !== null
+      ? streamTotalPages
+      : pages.length;
 
   const clampedInitialPage =
     pages.length > 0
@@ -190,28 +300,56 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   const mangaRef = useRef<MangaRtlReaderHandle>(null);
   const lastChapterIdRef = useRef<string>(chapter.id);
 
-  // Reset position cleanly when transitioning to another chapter
+  // Reset position cleanly when transitioning to another chapter (unless seamlessly scrolling inside the same continuous stream)
   useEffect(() => {
     if (lastChapterIdRef.current !== chapter.id) {
       lastChapterIdRef.current = chapter.id;
-      const nextSeed = Math.max(0, initialPageIndex);
-      setCurrentPage(nextSeed);
-      setSeedState({ chapterId: chapter.id, page: nextSeed });
-      setHudVisible(false);
+      const inCurrentStream =
+        isContinuousWebtoon &&
+        Boolean(chaptersStream?.some((chunk) => chunk.chapter.id === chapter.id));
+
+      if (!inCurrentStream) {
+        const nextSeed = Math.max(0, initialPageIndex);
+        setCurrentPage(nextSeed);
+        setSeedState({ chapterId: chapter.id, page: nextSeed });
+        setHudVisible(false);
+      }
     }
-  }, [chapter.id, initialPageIndex]);
+  }, [chapter.id, initialPageIndex, isContinuousWebtoon, chaptersStream]);
 
   // Keep HUD visible if loading or error with zero pages so the user can always tap Back
   const effectiveHudVisible =
-    hudVisible || ((isLoadingPages || Boolean(errorMessage)) && pages.length === 0);
+    hudVisible ||
+    ((isLoadingPages || Boolean(errorMessage)) &&
+      pages.length === 0 &&
+      (!chaptersStream || chaptersStream.length === 0));
 
-  // Proactive 3–5 page ahead prefetching via expo-image
+  // Resolve active chunk pages/headers for proactive 3–5 page ahead prefetching
+  const activePreloadChunk = useMemo(() => {
+    if (isContinuousWebtoon && chaptersStream && chaptersStream.length > 0) {
+      const match = chaptersStream.find(
+        (c) => c.chapter.id === displayedChapter.id
+      );
+      if (match) {
+        return {
+          pages: match.pages,
+          headers: match.headers ?? headers,
+        };
+      }
+      return {
+        pages: chaptersStream[0].pages,
+        headers: chaptersStream[0].headers ?? headers,
+      };
+    }
+    return { pages, headers };
+  }, [isContinuousWebtoon, chaptersStream, displayedChapter.id, pages, headers]);
+
   usePagePreloader({
-    pages,
+    pages: activePreloadChunk.pages,
     currentIndex: currentPage,
-    headers,
+    headers: activePreloadChunk.headers,
     preloadCount: localPreloadCount,
-    enabled: !isLoadingPages && pages.length > 0,
+    enabled: !isLoadingPages && activePreloadChunk.pages.length > 0,
   });
 
   const bgHex = useMemo(
@@ -220,8 +358,8 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   );
 
   const chapterLabel = useMemo(
-    () => formatChapterLabel(chapter) ?? 'Chapter',
-    [chapter]
+    () => formatChapterLabel(displayedChapter) ?? 'Chapter',
+    [displayedChapter]
   );
 
   const nextChapterLabel = useMemo(
@@ -234,15 +372,37 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     [prevChapter]
   );
 
-  const hasNextChapter = Boolean(nextChapter && onRequestNextChapter);
+  const hasNextChapter = Boolean(
+    nextChapter && (onRequestNextChapter || onPreloadNextChapter)
+  );
   const hasPrevChapter = Boolean(prevChapter && onRequestPrevChapter);
+  const hasChaptersDrawer = Boolean(
+    chapters && chapters.length > 0 && onSelectChapter
+  );
 
   const handlePageChange = useCallback(
     (pageIndex: number) => {
       setCurrentPage(pageIndex);
-      onPageChange?.(pageIndex, pages.length);
+      if (!isContinuousWebtoon) {
+        onPageChange?.(pageIndex, pages.length);
+      }
     },
-    [onPageChange, pages.length]
+    [isContinuousWebtoon, onPageChange, pages.length]
+  );
+
+  const handleActiveChapterChange = useCallback(
+    (
+      activeChapter: ChapterSummary,
+      pageIndex: number,
+      totalPagesInChapter: number
+    ) => {
+      setStreamActiveChapter(activeChapter);
+      setStreamTotalPages(totalPagesInChapter);
+      setCurrentPage(pageIndex);
+      onActiveChapterChange?.(activeChapter, pageIndex, totalPagesInChapter);
+      onPageChange?.(pageIndex, totalPagesInChapter);
+    },
+    [onActiveChapterChange, onPageChange]
   );
 
   const handleToggleHud = useCallback(() => {
@@ -251,19 +411,22 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
 
   const handleSeekPage = useCallback(
     (pageIndex: number) => {
-      if (pages.length === 0) {
+      if (displayedTotalPages === 0) {
         return;
       }
-      const clamped = Math.max(0, Math.min(pages.length - 1, pageIndex));
+      const clamped = Math.max(
+        0,
+        Math.min(displayedTotalPages - 1, pageIndex)
+      );
       setCurrentPage(clamped);
-      onPageChange?.(clamped, pages.length);
+      onPageChange?.(clamped, displayedTotalPages);
       if (localReadingMode === 'webtoon') {
         webtoonRef.current?.scrollToPage(clamped, false);
       } else {
         mangaRef.current?.scrollToPage(clamped, false);
       }
     },
-    [pages.length, localReadingMode, onPageChange]
+    [displayedTotalPages, localReadingMode, onPageChange]
   );
 
   const handleChangeReadingMode = useCallback(
@@ -272,11 +435,22 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         return;
       }
       // Preserve current page when switching between Webtoon and Manga RTL mid-chapter
-      setSeedState({ chapterId: chapter.id, page: currentPage });
+      setSeedState({ chapterId: displayedChapter.id, page: currentPage });
+      if (nextMode !== 'webtoon' && localAutoScrollEnabled) {
+        setLocalAutoScrollEnabled(false);
+        onChangeAutoScrollEnabled?.(false);
+      }
       setLocalReadingMode(nextMode);
       onChangeReadingMode?.(nextMode);
     },
-    [localReadingMode, chapter.id, currentPage, onChangeReadingMode]
+    [
+      localReadingMode,
+      displayedChapter.id,
+      currentPage,
+      localAutoScrollEnabled,
+      onChangeAutoScrollEnabled,
+      onChangeReadingMode,
+    ]
   );
 
   const handleToggleReadingMode = useCallback(() => {
@@ -317,6 +491,52 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     [onChangeTapZonesEnabled]
   );
 
+  const handleChangeContinuousScroll = useCallback(
+    (enabled: boolean) => {
+      setLocalContinuousScroll(enabled);
+      onChangeContinuousScroll?.(enabled);
+    },
+    [onChangeContinuousScroll]
+  );
+
+  const handleChangeDimLevel = useCallback(
+    (level: number) => {
+      const clamped = Math.max(0, Math.min(0.75, level));
+      setLocalDimLevel(clamped);
+      onChangeDimLevel?.(clamped);
+    },
+    [onChangeDimLevel]
+  );
+
+  const handleChangeTintPreset = useCallback(
+    (preset: ReaderTintPreset) => {
+      setLocalTintPreset(preset);
+      onChangeTintPreset?.(preset);
+    },
+    [onChangeTintPreset]
+  );
+
+  const handleChangeAutoScrollEnabled = useCallback(
+    (enabled: boolean) => {
+      setLocalAutoScrollEnabled(enabled);
+      onChangeAutoScrollEnabled?.(enabled);
+    },
+    [onChangeAutoScrollEnabled]
+  );
+
+  const handleToggleAutoScroll = useCallback(() => {
+    handleChangeAutoScrollEnabled(!localAutoScrollEnabled);
+  }, [localAutoScrollEnabled, handleChangeAutoScrollEnabled]);
+
+  const handleChangeAutoScrollSpeed = useCallback(
+    (speed: number) => {
+      const clamped = Math.max(1, Math.min(10, Math.round(speed)));
+      setLocalAutoScrollSpeed(clamped);
+      onChangeAutoScrollSpeed?.(clamped);
+    },
+    [onChangeAutoScrollSpeed]
+  );
+
   const handleOpenSettings = useCallback(() => {
     setSettingsOpen(true);
   }, []);
@@ -324,6 +544,25 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
   }, []);
+
+  const handleOpenChapters = useCallback(() => {
+    setChapterDrawerOpen(true);
+  }, []);
+
+  const handleCloseChapters = useCallback(() => {
+    setChapterDrawerOpen(false);
+  }, []);
+
+  const handleSelectChapterFromDrawer = useCallback(
+    (selected: Chapter) => {
+      if (localAutoScrollEnabled) {
+        setLocalAutoScrollEnabled(false);
+        onChangeAutoScrollEnabled?.(false);
+      }
+      onSelectChapter?.(selected);
+    },
+    [localAutoScrollEnabled, onChangeAutoScrollEnabled, onSelectChapter]
+  );
 
   const handlePrevChapter = useCallback(() => {
     if (hasPrevChapter) {
@@ -337,6 +576,13 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     }
   }, [hasNextChapter, onRequestNextChapter]);
 
+  const webtoonKey = isContinuousWebtoon
+    ? `webtoon:stream:${streamRootChapterId ?? chapter.id}`
+    : `webtoon:${chapter.id}`;
+
+  const hasAnyPages =
+    pages.length > 0 || Boolean(chaptersStream && chaptersStream.length > 0);
+
   return (
     <View style={[styles.root, { backgroundColor: bgHex }]}>
       <StatusBar
@@ -347,7 +593,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
       />
 
       {/* Main Reader Canvas */}
-      {isLoadingPages && pages.length === 0 ? (
+      {isLoadingPages && !hasAnyPages ? (
         <Pressable
           style={styles.centerState}
           onPress={handleToggleHud}
@@ -355,7 +601,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           <ActivityIndicator size="large" color={colors.accent} />
           <Text style={styles.stateTitle}>Loading {chapterLabel}...</Text>
         </Pressable>
-      ) : errorMessage && pages.length === 0 ? (
+      ) : errorMessage && !hasAnyPages ? (
         <View style={styles.centerState}>
           <Ionicons
             name="alert-circle-outline"
@@ -381,7 +627,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         </View>
       ) : localReadingMode === 'webtoon' ? (
         <WebtoonReader
-          key={`webtoon:${chapter.id}`}
+          key={webtoonKey}
           ref={webtoonRef}
           pages={pages}
           initialPageIndex={effectiveSeedPage}
@@ -391,6 +637,15 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           hasNextChapter={hasNextChapter}
           hasPrevChapter={hasPrevChapter}
           autoNextChapter={localAutoNext}
+          continuousScroll={localContinuousScroll}
+          chaptersStream={chaptersStream}
+          isPreloadingNextChapter={isPreloadingNextChapter}
+          onPreloadNextChapter={onPreloadNextChapter}
+          onActiveChapterChange={handleActiveChapterChange}
+          autoScrollEnabled={localAutoScrollEnabled}
+          autoScrollSpeed={localAutoScrollSpeed}
+          onAutoScrollChange={handleChangeAutoScrollEnabled}
+          onAutoScrollSpeedChange={handleChangeAutoScrollSpeed}
           tapZonesEnabled={localTapZones}
           backgroundColor={bgHex}
           sidePadding={webtoonSidePadding}
@@ -424,23 +679,40 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         />
       )}
 
+      {/* Pure-JS AMOLED Extra-Dim & Color Tint Overlay (above pages, below HUD) */}
+      <ReaderOverlay dimLevel={localDimLevel} tintPreset={localTintPreset} />
+
       {/* Animated HUD Overlay */}
       <ReaderHud
         visible={effectiveHudVisible}
         mangaTitle={mangaTitle}
         chapterTitle={chapterLabel}
         currentPage={currentPage}
-        totalPages={pages.length}
+        totalPages={displayedTotalPages}
         readingMode={localReadingMode}
         showPageNumber={localShowPageNum}
         hasPrevChapter={hasPrevChapter}
         hasNextChapter={hasNextChapter}
+        autoScrollEnabled={localAutoScrollEnabled}
         onBack={onBack}
         onToggleReadingMode={handleToggleReadingMode}
         onOpenSettings={handleOpenSettings}
+        onOpenChapters={hasChaptersDrawer ? handleOpenChapters : undefined}
+        onToggleAutoScroll={
+          localReadingMode === 'webtoon' ? handleToggleAutoScroll : undefined
+        }
         onSeekPage={handleSeekPage}
         onPrevChapter={handlePrevChapter}
         onNextChapter={handleNextChapter}
+      />
+
+      {/* Komikku-style In-Reader Chapter List Drawer */}
+      <ChapterDrawerModal
+        visible={chapterDrawerOpen}
+        chapters={chapters ?? []}
+        currentChapterId={displayedChapter.id}
+        onSelectChapter={handleSelectChapterFromDrawer}
+        onClose={handleCloseChapters}
       />
 
       {/* iOS AMOLED Reader Settings Sheet */}
@@ -451,12 +723,22 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
         autoNextChapter={localAutoNext}
         showPageNumber={localShowPageNum}
         tapZonesEnabled={localTapZones}
+        continuousScroll={localContinuousScroll}
+        dimLevel={localDimLevel}
+        tintPreset={localTintPreset}
+        autoScrollEnabled={localAutoScrollEnabled}
+        autoScrollSpeed={localAutoScrollSpeed}
         onClose={handleCloseSettings}
         onChangeReadingMode={handleChangeReadingMode}
         onChangePreloadCount={handleChangePreloadCount}
         onChangeAutoNextChapter={handleChangeAutoNext}
         onChangeShowPageNumber={handleChangeShowPageNum}
         onChangeTapZonesEnabled={handleChangeTapZones}
+        onChangeContinuousScroll={handleChangeContinuousScroll}
+        onChangeDimLevel={handleChangeDimLevel}
+        onChangeTintPreset={handleChangeTintPreset}
+        onChangeAutoScrollEnabled={handleChangeAutoScrollEnabled}
+        onChangeAutoScrollSpeed={handleChangeAutoScrollSpeed}
       />
     </View>
   );

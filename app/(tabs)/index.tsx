@@ -30,14 +30,15 @@ import {
   AnimatedSheet,
   CategoryModal,
   EmptyState,
+  LibraryDisplaySheet,
   MangaCard,
 } from '../../src/components';
+import { getResumeChapter } from '../../src/db';
 import { getSourceById } from '../../src/sources';
 import { useLibraryStore, useVaultStore } from '../../src/store';
 import { colors, layout, radii, spacing, typography } from '../../src/theme/tokens';
 import type { LibraryManga } from '../../src/types/manga';
 
-const GRID_COLUMNS = 3;
 const GRID_PADDING = spacing.md;
 const GRID_GAP = spacing.sm + 2;
 const SHEET_DISMISS_HANDOFF_MS = 240;
@@ -90,9 +91,15 @@ export default function LibraryScreen() {
   const setActiveCategory = useLibraryStore((s) => s.setActiveCategory);
   const moveToVault = useLibraryStore((s) => s.moveToVault);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const displaySettings = useLibraryStore((s) => s.displaySettings);
+  const hydrateDisplaySettings = useLibraryStore(
+    (s) => s.hydrateDisplaySettings,
+  );
+  const resetLibraryFilters = useLibraryStore((s) => s.resetLibraryFilters);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [displaySheetVisible, setDisplaySheetVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionManga, setActionManga] = useState<LibraryManga | null>(null);
   const [sheetSnapshot, setSheetSnapshot] = useState<LibraryManga | null>(null);
@@ -124,10 +131,23 @@ export default function LibraryScreen() {
   const accentMuted = isUnlocked ? colors.vaultMuted : colors.accentMuted;
   const isWarmSession = !isUnlocked && hasActiveSession;
 
+  const isListMode = displaySettings.displayMode === 'list';
+  const activeColumns = isListMode ? 1 : displaySettings.gridColumns;
+  const hasDisplayFilters =
+    displaySettings.filterUnreadOnly ||
+    displaySettings.filterStatus !== 'all' ||
+    displaySettings.filterSourceId !== null;
+
   const cardWidth = useMemo(() => {
-    const usable = width - GRID_PADDING * 2 - GRID_GAP * (GRID_COLUMNS - 1);
-    return Math.floor(usable / GRID_COLUMNS);
-  }, [width]);
+    const cols = displaySettings.gridColumns;
+    const usable = width - GRID_PADDING * 2 - GRID_GAP * (cols - 1);
+    return Math.floor(usable / cols);
+  }, [width, displaySettings.gridColumns]);
+
+  // Hydrate persisted library display settings on mount
+  useEffect(() => {
+    void hydrateDisplaySettings();
+  }, [hydrateDisplaySettings]);
 
   // Reload whenever screen focuses or vault unlock state changes
   useFocusEffect(
@@ -150,7 +170,7 @@ export default function LibraryScreen() {
 
   const filteredManga = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return currentManga.filter((item) => {
+    const filtered = currentManga.filter((item) => {
       if (
         currentCategoryId !== null &&
         !item.categoryIds.includes(currentCategoryId)
@@ -160,9 +180,56 @@ export default function LibraryScreen() {
       if (query.length > 0 && !item.title.toLowerCase().includes(query)) {
         return false;
       }
+      if (displaySettings.filterUnreadOnly && item.unreadCount <= 0) {
+        return false;
+      }
+      if (
+        displaySettings.filterStatus !== 'all' &&
+        item.status !== displaySettings.filterStatus
+      ) {
+        return false;
+      }
+      if (
+        displaySettings.filterSourceId !== null &&
+        item.sourceId !== displaySettings.filterSourceId
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [currentManga, currentCategoryId, searchQuery]);
+
+    const dir = displaySettings.sortAsc ? 1 : -1;
+    filtered.sort((a, b) => {
+      switch (displaySettings.sortBy) {
+        case 'alphabetical':
+          return a.title.localeCompare(b.title) * dir;
+        case 'dateAdded':
+          return ((a.dateAdded ?? 0) - (b.dateAdded ?? 0)) * dir;
+        case 'unreadCount': {
+          const diff = a.unreadCount - b.unreadCount;
+          return diff !== 0 ? diff * dir : a.title.localeCompare(b.title);
+        }
+        case 'lastRead':
+        default: {
+          const aTime = a.lastReadAt ?? a.dateAdded ?? 0;
+          const bTime = b.lastReadAt ?? b.dateAdded ?? 0;
+          const diff = aTime - bTime;
+          return diff !== 0 ? diff * dir : a.title.localeCompare(b.title);
+        }
+      }
+    });
+
+    return filtered;
+  }, [
+    currentManga,
+    currentCategoryId,
+    searchQuery,
+    displaySettings.filterUnreadOnly,
+    displaySettings.filterStatus,
+    displaySettings.filterSourceId,
+    displaySettings.sortBy,
+    displaySettings.sortAsc,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -204,6 +271,33 @@ export default function LibraryScreen() {
       },
     });
   }, []);
+
+  const handleQuickResume = useCallback(
+    async (manga: LibraryManga) => {
+      try {
+        const chapter = await getResumeChapter(
+          manga.sourceId,
+          manga.sourceMangaId,
+        );
+        if (chapter) {
+          router.push({
+            pathname: '/reader/[sourceId]/[mangaId]/[chapterId]',
+            params: {
+              sourceId: manga.sourceId,
+              mangaId: encodeURIComponent(manga.sourceMangaId),
+              chapterId: encodeURIComponent(chapter.id),
+              initialPage: String(chapter.lastPageRead ?? 0),
+            },
+          });
+          return;
+        }
+      } catch {
+        // Fallback to manga detail if chapter lookup fails
+      }
+      handleOpenManga(manga);
+    },
+    [handleOpenManga],
+  );
 
   const handleLongPressManga = useCallback(
     (manga: LibraryManga) => {
@@ -289,20 +383,144 @@ export default function LibraryScreen() {
   }, [actionManga, clearSheetTransitionTimer, toggleFavorite]);
 
   const renderMangaItem = useCallback(
-    ({ item }: { item: LibraryManga }) => (
-      <MangaCard
-        title={item.title}
-        coverUrl={item.coverUrl}
-        sourceId={item.sourceId}
-        unreadCount={item.unreadCount}
-        isPrivate={item.isPrivate}
-        showPrivateBadge={isUnlocked}
-        width={cardWidth}
-        onPress={() => handleOpenManga(item)}
-        onLongPress={() => handleLongPressManga(item)}
-      />
-    ),
-    [cardWidth, handleLongPressManga, handleOpenManga, isUnlocked],
+    ({ item }: { item: LibraryManga }) => {
+      const source = getSourceById(item.sourceId);
+
+      if (isListMode) {
+        const headers = item.coverUrl
+          ? source?.getImageHeaders(item.coverUrl)
+          : undefined;
+        return (
+          <AnimatedPressable
+            onPress={() => handleOpenManga(item)}
+            onLongPress={() => handleLongPressManga(item)}
+            delayLongPress={260}
+            pressScale={0.985}
+            haptic="selection"
+            longPressHaptic="medium"
+            style={[
+              styles.listRow,
+              item.isPrivate && styles.listRowPrivate,
+            ]}
+          >
+            <View style={styles.listThumb}>
+              {item.coverUrl ? (
+                <Image
+                  source={
+                    headers
+                      ? { uri: item.coverUrl, headers }
+                      : { uri: item.coverUrl }
+                  }
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  transition={150}
+                />
+              ) : (
+                <Ionicons
+                  name="book-outline"
+                  size={18}
+                  color={colors.textMuted}
+                />
+              )}
+            </View>
+
+            <View style={styles.listBody}>
+              <Text style={styles.listTitle} numberOfLines={1}>
+                {item.title}
+              </Text>
+              <View style={styles.listMetaRow}>
+                {displaySettings.showSourceBadge ? (
+                  <Text style={styles.listMetaText} numberOfLines={1}>
+                    {source?.name ?? item.sourceId}
+                  </Text>
+                ) : null}
+                {item.status && item.status !== 'unknown' ? (
+                  <Text style={styles.listMetaText} numberOfLines={1}>
+                    {displaySettings.showSourceBadge ? ' · ' : ''}
+                    {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+
+            <View style={styles.listTrailing}>
+              {item.unreadCount > 0 ? (
+                <View
+                  style={[
+                    styles.listUnreadBadge,
+                    { backgroundColor: item.isPrivate ? colors.vault : colors.unreadBadgeBg },
+                  ]}
+                >
+                  <Text style={styles.listUnreadText}>
+                    {item.unreadCount > 999 ? '999+' : item.unreadCount}
+                  </Text>
+                </View>
+              ) : null}
+
+              {item.isPrivate && isUnlocked ? (
+                <Ionicons name="lock-closed" size={14} color={colors.vault} />
+              ) : null}
+
+              {displaySettings.showQuickResume ? (
+                <AnimatedPressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    void handleQuickResume(item);
+                  }}
+                  pressScale={0.9}
+                  haptic="light"
+                  hitSlop={layout.hitSlop}
+                  style={[
+                    styles.listPlayBtn,
+                    { backgroundColor: accentMuted },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Quick resume ${item.title}`}
+                >
+                  <Ionicons
+                    name="play"
+                    size={13}
+                    color={accent}
+                    style={{ marginLeft: 1.5 }}
+                  />
+                </AnimatedPressable>
+              ) : null}
+            </View>
+          </AnimatedPressable>
+        );
+      }
+
+      return (
+        <MangaCard
+          title={item.title}
+          coverUrl={item.coverUrl}
+          sourceId={item.sourceId}
+          sourceName={source?.name}
+          unreadCount={item.unreadCount}
+          isPrivate={item.isPrivate}
+          showPrivateBadge={isUnlocked}
+          showSourceBadge={displaySettings.showSourceBadge}
+          showQuickResume={displaySettings.showQuickResume}
+          onQuickResume={() => void handleQuickResume(item)}
+          width={cardWidth}
+          onPress={() => handleOpenManga(item)}
+          onLongPress={() => handleLongPressManga(item)}
+        />
+      );
+    },
+    [
+      accent,
+      accentMuted,
+      cardWidth,
+      displaySettings.showQuickResume,
+      displaySettings.showSourceBadge,
+      handleLongPressManga,
+      handleOpenManga,
+      handleQuickResume,
+      isListMode,
+      isUnlocked,
+    ],
   );
 
   const displayedActionManga = actionManga ?? sheetSnapshot;
@@ -347,6 +565,30 @@ export default function LibraryScreen() {
         </View>
 
         <View style={styles.headerActions}>
+          {/* Display & Filter sheet button */}
+          <AnimatedPressable
+            onPress={() => setDisplaySheetVisible(true)}
+            pressScale={0.93}
+            haptic="selection"
+            hitSlop={layout.hitSlop}
+            style={[
+              styles.iconBtn,
+              hasDisplayFilters && { backgroundColor: accentMuted },
+            ]}
+            accessibilityLabel="Display and filter library"
+          >
+            <Ionicons
+              name="filter-outline"
+              size={19}
+              color={hasDisplayFilters ? accent : colors.textSecondary}
+            />
+            {hasDisplayFilters ? (
+              <View
+                style={[styles.filterActiveDot, { backgroundColor: accent }]}
+              />
+            ) : null}
+          </AnimatedPressable>
+
           {/* Inline search toggle */}
           <AnimatedPressable
             onPress={() => {
@@ -551,15 +793,16 @@ export default function LibraryScreen() {
           </ScrollView>
         </View>
 
-        {/* 3-Column Library Grid */}
+        {/* Dynamic Grid / List Library */}
         <FlatList
+          key={`${displaySettings.displayMode}:${displaySettings.gridColumns}`}
           data={filteredManga}
           keyExtractor={(item) => item.id}
-          numColumns={GRID_COLUMNS}
+          numColumns={activeColumns}
           renderItem={renderMangaItem}
-          columnWrapperStyle={styles.gridRow}
+          columnWrapperStyle={isListMode ? undefined : styles.gridRow}
           contentContainerStyle={[
-            styles.gridContent,
+            isListMode ? styles.listContent : styles.gridContent,
             { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
             filteredManga.length === 0 && styles.gridEmptyContent,
           ]}
@@ -576,7 +819,7 @@ export default function LibraryScreen() {
               icon={isUnlocked ? 'lock-closed-outline' : 'library-outline'}
               accentColor={accent}
               title={
-                searchQuery.trim().length > 0
+                searchQuery.trim().length > 0 || hasDisplayFilters
                   ? 'No matching series'
                   : isUnlocked
                     ? 'Private Vault is empty'
@@ -585,18 +828,21 @@ export default function LibraryScreen() {
               subtitle={
                 searchQuery.trim().length > 0
                   ? `No titles matched "${searchQuery.trim()}".`
-                  : isUnlocked
-                    ? 'Long-press any manga in your library or toggle Private Vault on a manga page to hide it securely here.'
-                    : 'Discover manga from Asura Scans, Omega Scans, Mgeko, and Manga District in Browse.'
+                  : hasDisplayFilters
+                    ? 'No titles match your active library filters.'
+                    : isUnlocked
+                      ? 'Long-press any manga in your library or toggle Private Vault on a manga page to hide it securely here.'
+                      : 'Discover manga from Asura Scans, Omega Scans, Mgeko, and Manga District in Browse.'
               }
               actionLabel={
-                searchQuery.trim().length > 0
-                  ? 'Clear Filter'
+                searchQuery.trim().length > 0 || hasDisplayFilters
+                  ? 'Clear Filters'
                   : 'Explore Sources'
               }
               onAction={() => {
-                if (searchQuery.trim().length > 0) {
+                if (searchQuery.trim().length > 0 || hasDisplayFilters) {
                   setSearchQuery('');
+                  void resetLibraryFilters();
                 } else {
                   router.navigate('/(tabs)/browse');
                 }
@@ -758,6 +1004,14 @@ export default function LibraryScreen() {
         ) : null}
       </AnimatedSheet>
 
+      {/* Komikku Display / Sort / Filter Bottom Sheet */}
+      <LibraryDisplaySheet
+        visible={displaySheetVisible}
+        onClose={() => setDisplaySheetVisible(false)}
+        accentColor={accent}
+        accentBorderColor={isUnlocked ? colors.vaultBorder : undefined}
+      />
+
       {/* Category Create / Rename / Delete / Assign Modal */}
       <CategoryModal
         visible={categoryModalMode !== null}
@@ -832,6 +1086,15 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  filterActiveDot: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    width: 7,
+    height: 7,
+    borderRadius: radii.pill,
   },
   eyeBtnUnlocked: {
     width: 36,
@@ -942,6 +1205,76 @@ const styles = StyleSheet.create({
     paddingHorizontal: GRID_PADDING,
     paddingTop: spacing.xs,
     gap: GRID_GAP,
+  },
+  listContent: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.xs,
+    gap: spacing.sm,
+  },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.sm + 2,
+    borderRadius: radii.md,
+    backgroundColor: colors.surface,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+  },
+  listRowPrivate: {
+    borderColor: colors.vaultBorder,
+  },
+  listThumb: {
+    width: 46,
+    height: 64,
+    borderRadius: radii.sm,
+    overflow: 'hidden',
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listBody: {
+    flex: 1,
+    gap: 4,
+  },
+  listTitle: {
+    ...typography.callout,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  listMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  listMetaText: {
+    ...typography.caption1,
+    color: colors.textTertiary,
+  },
+  listTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  listUnreadBadge: {
+    minWidth: 24,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listUnreadText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    fontVariant: ['tabular-nums'],
+  },
+  listPlayBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   gridEmptyContent: {
     flexGrow: 1,

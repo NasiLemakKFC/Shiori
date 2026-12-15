@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  type ComponentRef,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -6,6 +13,7 @@ import {
   SectionList,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import Animated, {
@@ -138,10 +146,15 @@ export default function HistoryScreen() {
   // While unlocked, default to Private History, with optional sliding toggle to Normal
   const [peekNormalWhileUnlocked, setPeekNormalWhileUnlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
     if (!isUnlocked) {
       setPeekNormalWhileUnlocked(false);
+      setSearchOpen(false);
+      setSearchQuery('');
     }
   }, [isUnlocked]);
 
@@ -162,9 +175,19 @@ export default function HistoryScreen() {
     void loadHistory(viewingPrivate);
   }, [viewingPrivate, loadHistory]);
 
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((entry) => {
+      const titleMatch = entry.mangaTitle.toLowerCase().includes(q);
+      const chapterMatch = formatChapterName(entry).toLowerCase().includes(q);
+      return titleMatch || chapterMatch;
+    });
+  }, [entries, searchQuery]);
+
   const sections = useMemo<HistorySection[]>(() => {
     const grouped = new Map<string, HistoryEntry[]>();
-    for (const entry of entries) {
+    for (const entry of filteredEntries) {
       const key = formatDayGroup(entry.readAt);
       const list = grouped.get(key);
       if (list) {
@@ -177,7 +200,7 @@ export default function HistoryScreen() {
       title,
       data,
     }));
-  }, [entries]);
+  }, [filteredEntries]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -396,6 +419,34 @@ export default function HistoryScreen() {
         </View>
 
         <View style={styles.headerActions}>
+          {/* Toggleable inline search */}
+          <AnimatedPressable
+            onPress={() => {
+              setSearchOpen((prev) => {
+                if (prev) {
+                  setSearchQuery('');
+                } else {
+                  setTimeout(() => searchInputRef.current?.focus(), 60);
+                }
+                return !prev;
+              });
+            }}
+            pressScale={0.92}
+            haptic="selection"
+            hitSlop={layout.hitSlop}
+            style={[
+              styles.iconBtn,
+              searchOpen && { backgroundColor: accentMuted },
+            ]}
+            accessibilityLabel={searchOpen ? 'Close history search' : 'Search history'}
+          >
+            <Ionicons
+              name={searchOpen ? 'close' : 'search'}
+              size={19}
+              color={searchOpen ? accent : colors.textSecondary}
+            />
+          </AnimatedPressable>
+
           {entries.length > 0 ? (
             <AnimatedPressable
               onPress={handleClearAll}
@@ -467,6 +518,50 @@ export default function HistoryScreen() {
         </View>
       </View>
 
+      {/* Expandable Inline Search Bar */}
+      {searchOpen ? (
+        <View style={styles.searchWrap}>
+          <View
+            style={[
+              styles.searchBar,
+              viewingPrivate && { borderColor: colors.vaultBorder },
+            ]}
+          >
+            <Ionicons name="search" size={16} color={colors.textTertiary} />
+            <TextInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={
+                viewingPrivate
+                  ? 'Search Private History...'
+                  : 'Search history by title or chapter...'
+              }
+              placeholderTextColor={colors.textTertiary}
+              style={styles.searchInput}
+              returnKeyType="search"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+            />
+            {searchQuery.length > 0 ? (
+              <AnimatedPressable
+                onPress={() => setSearchQuery('')}
+                pressScale={0.9}
+                haptic="selection"
+                hitSlop={layout.hitSlop}
+                accessibilityLabel="Clear history search"
+              >
+                <Ionicons
+                  name="close-circle"
+                  size={17}
+                  color={colors.textTertiary}
+                />
+              </AnimatedPressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
       {/* Vault Scope Control when Unlocked */}
       {isUnlocked ? (
         <View style={styles.vaultBanner}>
@@ -526,23 +621,41 @@ export default function HistoryScreen() {
               </View>
             ) : (
               <EmptyState
-                icon={viewingPrivate ? 'lock-closed-outline' : 'time-outline'}
+                icon={
+                  searchQuery.trim().length > 0
+                    ? 'search-outline'
+                    : viewingPrivate
+                      ? 'lock-closed-outline'
+                      : 'time-outline'
+                }
                 accentColor={accent}
                 title={
-                  viewingPrivate
-                    ? 'No private reading history'
-                    : 'No reading history yet'
+                  searchQuery.trim().length > 0
+                    ? 'No matching history'
+                    : viewingPrivate
+                      ? 'No private reading history'
+                      : 'No reading history yet'
                 }
                 subtitle={
-                  viewingPrivate
-                    ? 'Chapters you read from Private Vault titles are recorded strictly here and stay hidden when locked.'
-                    : 'Chapters you read will appear here so you can resume right where you left off.'
+                  searchQuery.trim().length > 0
+                    ? `No ${viewingPrivate ? 'private ' : ''}history entries matched "${searchQuery.trim()}".`
+                    : viewingPrivate
+                      ? 'Chapters you read from Private Vault titles are recorded strictly here and stay hidden when locked.'
+                      : 'Chapters you read will appear here so you can resume right where you left off.'
                 }
-                actionLabel={viewingPrivate ? undefined : 'Browse Manga'}
+                actionLabel={
+                  searchQuery.trim().length > 0
+                    ? 'Clear Search'
+                    : viewingPrivate
+                      ? undefined
+                      : 'Browse Manga'
+                }
                 onAction={
-                  viewingPrivate
-                    ? undefined
-                    : () => router.navigate('/(tabs)/browse')
+                  searchQuery.trim().length > 0
+                    ? () => setSearchQuery('')
+                    : viewingPrivate
+                      ? undefined
+                      : () => router.navigate('/(tabs)/browse')
                 }
               />
             )
@@ -639,6 +752,28 @@ const styles = StyleSheet.create({
     backgroundColor: colors.vault,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  searchWrap: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xs,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    height: 40,
+    borderRadius: radii.md,
+    backgroundColor: colors.input,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+  },
+  searchInput: {
+    flex: 1,
+    color: colors.textPrimary,
+    fontSize: 15,
+    paddingVertical: 0,
   },
   vaultBanner: {
     gap: spacing.sm,

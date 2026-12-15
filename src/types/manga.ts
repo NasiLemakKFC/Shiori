@@ -41,12 +41,36 @@ export interface MangaListResult {
   page: number;
 }
 
+export interface SourceFilterOption {
+  value: string;
+  label: string;
+}
+
+export interface SourceFilterConfig {
+  supportsQuery: boolean;
+  supportsOrder?: boolean;
+  supportsExcludeGenres?: boolean;
+  sorts: SourceFilterOption[];
+  statuses: SourceFilterOption[];
+  types: SourceFilterOption[];
+  genres: SourceFilterOption[];
+  defaultSort?: string;
+}
+
 export interface SourceFilterOptions {
   query?: string;
   page?: number;
-  sort?: 'popular' | 'latest' | 'rating' | 'updated';
+  /** Sort key matching SourceFilterConfig.sorts[].value (or generic 'popular' | 'latest' | 'rating' | 'updated' | 'title' | 'new') */
+  sort?: string;
+  order?: 'asc' | 'desc';
+  /** Status value matching SourceFilterConfig.statuses[].value (e.g. 'ongoing' | 'completed' | 'hiatus' | 'dropped' | 'cancelled') */
+  status?: string;
+  /** Series type matching SourceFilterConfig.types[].value (e.g. 'manhwa' | 'manga' | 'manhua' | 'webtoon' | 'novel') */
+  type?: string;
+  /** Selected genre values matching SourceFilterConfig.genres[].value */
   genres?: string[];
-  status?: MangaStatus;
+  /** Excluded genre values matching SourceFilterConfig.genres[].value (for sources that support excluding genres, e.g. Mgeko) */
+  excludeGenres?: string[];
 }
 
 export interface Chapter {

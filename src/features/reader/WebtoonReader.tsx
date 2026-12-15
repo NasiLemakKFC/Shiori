@@ -39,8 +39,16 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import type { PageImage } from '../../types/manga';
+import type { Chapter, PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
+
+export type ChapterSummary = Pick<Chapter, 'id' | 'title' | 'chapterNumber'>;
+
+export interface ReaderChapterChunk {
+  chapter: ChapterSummary;
+  pages: readonly PageImage[];
+  headers?: Record<string, string>;
+}
 
 const DEFAULT_PANEL_ASPECT_RATIO = 1.45;
 const MIN_ZOOM = 1;
@@ -48,6 +56,8 @@ const MAX_ZOOM = 2.5;
 const DOUBLE_TAP_ZOOM = 2;
 const OVERSCROLL_TRIGGER_PX = 64;
 const MAX_CACHED_RATIOS = 1000;
+const MIN_AUTO_SCROLL_SPEED = 1;
+const MAX_AUTO_SCROLL_SPEED = 10;
 
 /**
  * Module-level aspect ratio cache keyed by image URL (height / width).
@@ -99,6 +109,32 @@ function mergeHeaders(
   return { ...shared, ...perPage };
 }
 
+function formatShortChapterLabel(chapter: ChapterSummary): string {
+  if (Number.isFinite(chapter.chapterNumber)) {
+    return `Ch. ${chapter.chapterNumber}`;
+  }
+  const trimmed = chapter.title?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : 'Chapter';
+}
+
+type WebtoonStreamItem =
+  | {
+      type: 'page';
+      key: string;
+      chapter: ChapterSummary;
+      page: PageImage;
+      pageIndex: number;
+      totalPagesInChapter: number;
+      headers?: Record<string, string>;
+      isLastChunk: boolean;
+    }
+  | {
+      type: 'divider';
+      key: string;
+      finishedChapter: ChapterSummary;
+      nextChapter: ChapterSummary;
+    };
+
 export interface WebtoonReaderProps {
   pages: readonly PageImage[];
   /** Initial 0-based page index when opening or switching into Webtoon mode */
@@ -111,8 +147,30 @@ export interface WebtoonReaderProps {
   nextChapterLabel?: string | null;
   hasNextChapter?: boolean;
   hasPrevChapter?: boolean;
-  /** Automatically trigger next chapter when scrolling past the end footer */
+  /** Automatically trigger next chapter when scrolling past the end footer (single-chapter mode) */
   autoNextChapter?: boolean;
+  /** Enable true continuous multi-chapter streaming when chaptersStream is provided */
+  continuousScroll?: boolean;
+  /** Ordered list of loaded chapter chunks for continuous multi-chapter webtoon reading */
+  chaptersStream?: readonly ReaderChapterChunk[];
+  /** True while the next chapter is being preloaded in continuous mode */
+  isPreloadingNextChapter?: boolean;
+  /** Fired at >= 72% (or last 4 pages) of the last loaded chunk to seamlessly preload the next chapter */
+  onPreloadNextChapter?: () => void;
+  /** Fired as the user scrolls across chapter dividers or pages in continuous mode */
+  onActiveChapterChange?: (
+    chapter: ChapterSummary,
+    pageIndex: number,
+    totalPagesInChapter: number
+  ) => void;
+  /** Enable smooth webtoon auto-scroll */
+  autoScrollEnabled?: boolean;
+  /** Auto-scroll speed on a 1..10 scale (defaults to 3) */
+  autoScrollSpeed?: number;
+  /** Called when the user toggles or closes auto-scroll from the floating pill */
+  onAutoScrollChange?: (enabled: boolean) => void;
+  /** Called when the user adjusts auto-scroll speed from the floating pill */
+  onAutoScrollSpeedChange?: (speed: number) => void;
   /** Enable top/bottom 25% tap zones to scroll by 75% viewport height */
   tapZonesEnabled?: boolean;
   /** Reader canvas background color (defaults to true OLED #000000) */
@@ -265,6 +323,33 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
 
 WebtoonPanelItem.displayName = 'WebtoonPanelItem';
 
+interface WebtoonChapterDividerProps {
+  finishedChapter: ChapterSummary;
+  nextChapter: ChapterSummary;
+  backgroundColor: string;
+}
+
+const WebtoonChapterDivider = React.memo<WebtoonChapterDividerProps>(
+  ({ finishedChapter, nextChapter, backgroundColor }) => {
+    const finishedLabel = formatShortChapterLabel(finishedChapter);
+    const nextLabel = formatShortChapterLabel(nextChapter);
+
+    return (
+      <View style={[styles.dividerWrap, { backgroundColor }]}>
+        <View style={styles.dividerHairline} />
+        <View style={styles.dividerPill}>
+          <Text style={styles.dividerText} numberOfLines={1}>
+            Finished {finishedLabel} • Continuing to {nextLabel}
+          </Text>
+        </View>
+        <View style={styles.dividerHairline} />
+      </View>
+    );
+  }
+);
+
+WebtoonChapterDivider.displayName = 'WebtoonChapterDivider';
+
 export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>(
   (
     {
@@ -275,6 +360,15 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       nextChapterLabel,
       hasNextChapter = false,
       autoNextChapter = true,
+      continuousScroll = false,
+      chaptersStream,
+      isPreloadingNextChapter = false,
+      onPreloadNextChapter,
+      onActiveChapterChange,
+      autoScrollEnabled = false,
+      autoScrollSpeed = 3,
+      onAutoScrollChange,
+      onAutoScrollSpeedChange,
       tapZonesEnabled = true,
       backgroundColor = colors.readerBlack,
       sidePadding = 0,
@@ -290,15 +384,94 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     const insets = useSafeAreaInsets();
     const panelWidth = Math.max(1, screenWidth - sidePadding * 2);
 
-    const flatListRef = useRef<FlatList<PageImage>>(null);
+    const isContinuousMode = Boolean(
+      continuousScroll && chaptersStream && chaptersStream.length > 0
+    );
+
+    const clampedAutoScrollSpeed = Math.max(
+      MIN_AUTO_SCROLL_SPEED,
+      Math.min(MAX_AUTO_SCROLL_SPEED, Math.round(autoScrollSpeed))
+    );
+
+    const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+
+    // Unpause automatically whenever auto-scroll is freshly enabled
+    useEffect(() => {
+      if (autoScrollEnabled) {
+        setAutoScrollPaused(false);
+      }
+    }, [autoScrollEnabled]);
+
+    // Build unified stream items for continuous multi-chapter or single-chapter mode
+    const streamItems = useMemo<readonly WebtoonStreamItem[]>(() => {
+      if (isContinuousMode && chaptersStream) {
+        const items: WebtoonStreamItem[] = [];
+        const lastChunkIndex = chaptersStream.length - 1;
+        for (let i = 0; i < chaptersStream.length; i++) {
+          const chunk = chaptersStream[i];
+          if (i > 0) {
+            const prev = chaptersStream[i - 1];
+            items.push({
+              type: 'divider',
+              key: `div:${prev.chapter.id}->${chunk.chapter.id}`,
+              finishedChapter: prev.chapter,
+              nextChapter: chunk.chapter,
+            });
+          }
+          const totalInChapter = chunk.pages.length;
+          const chunkHeaders = chunk.headers ?? headers;
+          const isLastChunk = i === lastChunkIndex;
+          for (let idx = 0; idx < totalInChapter; idx++) {
+            const page = chunk.pages[idx];
+            items.push({
+              type: 'page',
+              key: `${chunk.chapter.id}:${page.index}`,
+              chapter: chunk.chapter,
+              page,
+              pageIndex: idx,
+              totalPagesInChapter: totalInChapter,
+              headers: chunkHeaders,
+              isLastChunk,
+            });
+          }
+        }
+        return items;
+      }
+
+      const singleChapter: ChapterSummary = {
+        id: '__single__',
+        title: chapterLabel,
+        chapterNumber: 0,
+      };
+      return pages.map((page, idx) => ({
+        type: 'page' as const,
+        key: `${page.index}:${page.imageUrl}`,
+        chapter: singleChapter,
+        page,
+        pageIndex: idx,
+        totalPagesInChapter: pages.length,
+        headers,
+        isLastChunk: true,
+      }));
+    }, [isContinuousMode, chaptersStream, pages, headers, chapterLabel]);
+
+    const flatListRef = useRef<FlatList<WebtoonStreamItem>>(null);
     const scrollOffsetRef = useRef(0);
     const contentHeightRef = useRef(0);
     const layoutHeightRef = useRef(screenHeight);
     const atBottomOnDragStartRef = useRef(false);
     const autoTransitionFiredRef = useRef(false);
     const initialScrollDoneRef = useRef(false);
+    const activeChapterIdRef = useRef<string>(
+      chaptersStream?.[0]?.chapter.id ?? '__single__'
+    );
+    const lastReportedRef = useRef<{ chapterId: string; pageIndex: number }>({
+      chapterId: '',
+      pageIndex: -1,
+    });
+    const preloadedForChunkIdRef = useRef<string | null>(null);
 
-    // Keep latest callbacks in refs for stable FlatList/worklet bindings
+    // Keep latest props/callbacks in refs for stable FlatList/worklet/RAF bindings
     const onPageChangeRef = useRef(onPageChange);
     onPageChangeRef.current = onPageChange;
 
@@ -308,7 +481,46 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     const onRequestNextChapterRef = useRef(onRequestNextChapter);
     onRequestNextChapterRef.current = onRequestNextChapter;
 
-    // Reset auto-transition guard whenever chapter/pages change
+    const onPreloadNextChapterRef = useRef(onPreloadNextChapter);
+    onPreloadNextChapterRef.current = onPreloadNextChapter;
+
+    const onActiveChapterChangeRef = useRef(onActiveChapterChange);
+    onActiveChapterChangeRef.current = onActiveChapterChange;
+
+    const isContinuousModeRef = useRef(isContinuousMode);
+    isContinuousModeRef.current = isContinuousMode;
+
+    const hasNextChapterRef = useRef(hasNextChapter);
+    hasNextChapterRef.current = hasNextChapter;
+
+    const isPreloadingNextChapterRef = useRef(
+      isPreloadingNextChapter || isLoadingNextChapter
+    );
+    isPreloadingNextChapterRef.current =
+      isPreloadingNextChapter || isLoadingNextChapter;
+
+    const autoScrollEnabledRef = useRef(autoScrollEnabled);
+    autoScrollEnabledRef.current = autoScrollEnabled;
+
+    const autoScrollPausedRef = useRef(autoScrollPaused);
+    autoScrollPausedRef.current = autoScrollPaused;
+
+    const autoScrollSpeedRef = useRef(clampedAutoScrollSpeed);
+    autoScrollSpeedRef.current = clampedAutoScrollSpeed;
+
+    // Reset preload guard whenever the tail chunk of chaptersStream changes
+    const lastStreamChunkId =
+      chaptersStream && chaptersStream.length > 0
+        ? chaptersStream[chaptersStream.length - 1].chapter.id
+        : null;
+
+    useEffect(() => {
+      if (preloadedForChunkIdRef.current !== lastStreamChunkId) {
+        preloadedForChunkIdRef.current = null;
+      }
+    }, [lastStreamChunkId]);
+
+    // Reset auto-transition guard whenever chapter/pages change in single-chapter mode
     useEffect(() => {
       autoTransitionFiredRef.current = false;
     }, [pages, chapterLabel]);
@@ -318,6 +530,63 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         autoTransitionFiredRef.current = false;
       }
     }, [isLoadingNextChapter]);
+
+    // Smooth requestAnimationFrame Webtoon Auto-Scroll loop
+    useEffect(() => {
+      if (!autoScrollEnabled || autoScrollPaused || streamItems.length === 0) {
+        return;
+      }
+
+      let rafId: number | null = null;
+      let lastTime = 0;
+      let active = true;
+
+      const step = (now: number) => {
+        if (!active) {
+          return;
+        }
+        if (lastTime === 0) {
+          lastTime = now;
+        }
+        const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+        lastTime = now;
+
+        const maxOffset = Math.max(
+          0,
+          contentHeightRef.current - layoutHeightRef.current
+        );
+        if (maxOffset > 0 && dtSec > 0) {
+          // Speed 1..10 maps smoothly to ~36..288 px/sec
+          const pxPerSec = 36 + (autoScrollSpeedRef.current - 1) * 28;
+          const nextOffset = Math.min(
+            maxOffset,
+            scrollOffsetRef.current + pxPerSec * dtSec
+          );
+          if (nextOffset !== scrollOffsetRef.current) {
+            scrollOffsetRef.current = nextOffset;
+            flatListRef.current?.scrollToOffset({
+              offset: nextOffset,
+              animated: false,
+            });
+          }
+          if (nextOffset >= maxOffset - 1 && !hasNextChapterRef.current) {
+            setAutoScrollPaused(true);
+            return;
+          }
+        }
+
+        rafId = requestAnimationFrame(step);
+      };
+
+      rafId = requestAnimationFrame(step);
+
+      return () => {
+        active = false;
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+        }
+      };
+    }, [autoScrollEnabled, autoScrollPaused, streamItems.length]);
 
     // Zoom & horizontal pan shared values
     const scale = useSharedValue(MIN_ZOOM);
@@ -337,17 +606,55 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
 
     const scrollToPage = useCallback(
       (pageIndex: number, animated = false) => {
-        if (pages.length === 0) {
+        if (streamItems.length === 0) {
           return;
         }
-        const clamped = Math.max(0, Math.min(pages.length - 1, pageIndex));
+        if (isContinuousMode) {
+          const targetChapterId = activeChapterIdRef.current;
+          let targetFlatIndex = -1;
+          let chapterFirstIndex = -1;
+          let chapterLastIndex = -1;
+
+          for (let i = 0; i < streamItems.length; i++) {
+            const item = streamItems[i];
+            if (item.type === 'page' && item.chapter.id === targetChapterId) {
+              if (chapterFirstIndex === -1) {
+                chapterFirstIndex = i;
+              }
+              chapterLastIndex = i;
+              if (item.pageIndex === pageIndex) {
+                targetFlatIndex = i;
+                break;
+              }
+            }
+          }
+
+          const resolvedIndex =
+            targetFlatIndex !== -1
+              ? targetFlatIndex
+              : chapterFirstIndex !== -1
+                ? Math.max(
+                    chapterFirstIndex,
+                    Math.min(chapterLastIndex, chapterFirstIndex + pageIndex)
+                  )
+                : Math.max(0, Math.min(streamItems.length - 1, pageIndex));
+
+          flatListRef.current?.scrollToIndex({
+            index: resolvedIndex,
+            animated,
+            viewPosition: 0,
+          });
+          return;
+        }
+
+        const clamped = Math.max(0, Math.min(streamItems.length - 1, pageIndex));
         flatListRef.current?.scrollToIndex({
           index: clamped,
           animated,
           viewPosition: 0,
         });
       },
-      [pages.length]
+      [streamItems, isContinuousMode]
     );
 
     useImperativeHandle(
@@ -364,10 +671,10 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       if (
         !initialScrollDoneRef.current &&
         initialPageIndex > 0 &&
-        pages.length > 0
+        streamItems.length > 0
       ) {
         initialScrollDoneRef.current = true;
-        const clamped = Math.min(initialPageIndex, pages.length - 1);
+        const clamped = Math.min(initialPageIndex, streamItems.length - 1);
         const timer = setTimeout(() => {
           flatListRef.current?.scrollToIndex({
             index: clamped,
@@ -378,7 +685,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         return () => clearTimeout(timer);
       }
       return undefined;
-    }, [initialPageIndex, pages.length]);
+    }, [initialPageIndex, streamItems.length]);
 
     const handleScrollByViewport = useCallback(
       (direction: 'up' | 'down') => {
@@ -546,25 +853,106 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     }).current;
 
     const onViewableItemsChanged = useRef<
-      NonNullable<FlatListProps<PageImage>['onViewableItemsChanged']>
+      NonNullable<FlatListProps<WebtoonStreamItem>['onViewableItemsChanged']>
     >(({ viewableItems }) => {
       if (viewableItems.length === 0) {
         return;
       }
-      const firstVisible = viewableItems[0];
-      if (typeof firstVisible?.index === 'number') {
-        onPageChangeRef.current?.(firstVisible.index);
+
+      let firstVisiblePage: Extract<WebtoonStreamItem, { type: 'page' }> | null =
+        null;
+      let deepestLastChunkPage: Extract<
+        WebtoonStreamItem,
+        { type: 'page' }
+      > | null = null;
+
+      for (const token of viewableItems) {
+        const item = token.item as WebtoonStreamItem | undefined;
+        if (!item || item.type !== 'page') {
+          continue;
+        }
+        if (firstVisiblePage === null) {
+          firstVisiblePage = item;
+        }
+        if (item.isLastChunk) {
+          if (
+            deepestLastChunkPage === null ||
+            item.pageIndex > deepestLastChunkPage.pageIndex
+          ) {
+            deepestLastChunkPage = item;
+          }
+        }
+      }
+
+      if (firstVisiblePage) {
+        if (isContinuousModeRef.current) {
+          activeChapterIdRef.current = firstVisiblePage.chapter.id;
+          if (
+            lastReportedRef.current.chapterId !== firstVisiblePage.chapter.id ||
+            lastReportedRef.current.pageIndex !== firstVisiblePage.pageIndex
+          ) {
+            lastReportedRef.current = {
+              chapterId: firstVisiblePage.chapter.id,
+              pageIndex: firstVisiblePage.pageIndex,
+            };
+            onPageChangeRef.current?.(firstVisiblePage.pageIndex);
+            onActiveChapterChangeRef.current?.(
+              firstVisiblePage.chapter,
+              firstVisiblePage.pageIndex,
+              firstVisiblePage.totalPagesInChapter
+            );
+          }
+        } else {
+          onPageChangeRef.current?.(firstVisiblePage.pageIndex);
+        }
+      }
+
+      // 75% (0.72+ or within last 4 pages) Auto-Preload Trigger for continuous streaming
+      if (
+        isContinuousModeRef.current &&
+        deepestLastChunkPage &&
+        hasNextChapterRef.current &&
+        !isPreloadingNextChapterRef.current &&
+        preloadedForChunkIdRef.current !== deepestLastChunkPage.chapter.id
+      ) {
+        const total = deepestLastChunkPage.totalPagesInChapter;
+        const progress =
+          total <= 1
+            ? 1
+            : deepestLastChunkPage.pageIndex / Math.max(1, total - 1);
+        const withinLastFour = total - 1 - deepestLastChunkPage.pageIndex <= 3;
+
+        if (progress >= 0.72 || withinLastFour) {
+          preloadedForChunkIdRef.current = deepestLastChunkPage.chapter.id;
+          onPreloadNextChapterRef.current?.();
+        }
       }
     }).current;
 
     const triggerNextChapter = useCallback(() => {
-      if (!hasNextChapter || isLoadingNextChapter || autoTransitionFiredRef.current) {
+      if (
+        !hasNextChapter ||
+        isLoadingNextChapter ||
+        autoTransitionFiredRef.current
+      ) {
         return;
       }
       autoTransitionFiredRef.current = true;
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       onRequestNextChapterRef.current?.();
     }, [hasNextChapter, isLoadingNextChapter]);
+
+    const handleManualPreloadTrigger = useCallback(() => {
+      if (!hasNextChapter || isPreloadingNextChapter || isLoadingNextChapter) {
+        return;
+      }
+      void Haptics.selectionAsync();
+      if (onPreloadNextChapterRef.current) {
+        onPreloadNextChapterRef.current();
+      } else {
+        onRequestNextChapterRef.current?.();
+      }
+    }, [hasNextChapter, isPreloadingNextChapter, isLoadingNextChapter]);
 
     const handleScroll = useCallback(
       (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -573,6 +961,12 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         scrollOffsetRef.current = contentOffset.y;
         contentHeightRef.current = contentSize.height;
         layoutHeightRef.current = layoutMeasurement.height;
+
+        // Continuous mode relies on 75% auto-preload rather than overscroll pull-up
+        if (isContinuousMode) {
+          pullProgressShared.value = 0;
+          return;
+        }
 
         if (
           !autoNextChapter ||
@@ -598,6 +992,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         }
       },
       [
+        isContinuousMode,
         autoNextChapter,
         hasNextChapter,
         isLoadingNextChapter,
@@ -608,6 +1003,11 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     );
 
     const handleScrollBeginDrag = useCallback(() => {
+      // Pause auto-scroll gracefully whenever the user manually touches/drags
+      if (autoScrollEnabledRef.current && !autoScrollPausedRef.current) {
+        setAutoScrollPaused(true);
+      }
+
       const distanceFromBottom =
         contentHeightRef.current -
         (scrollOffsetRef.current + layoutHeightRef.current);
@@ -618,6 +1018,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     const handleScrollEndDrag = useCallback(
       (event: NativeSyntheticEvent<NativeScrollEvent>) => {
         if (
+          isContinuousMode ||
           !autoNextChapter ||
           !hasNextChapter ||
           isLoadingNextChapter ||
@@ -635,6 +1036,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         }
       },
       [
+        isContinuousMode,
         autoNextChapter,
         hasNextChapter,
         isLoadingNextChapter,
@@ -665,27 +1067,116 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       []
     );
 
-    const keyExtractor = useCallback(
-      (item: PageImage) => `${item.index}:${item.imageUrl}`,
-      []
-    );
+    const keyExtractor = useCallback((item: WebtoonStreamItem) => item.key, []);
 
     const renderItem = useCallback(
-      ({ item }: ListRenderItemInfo<PageImage>) => (
-        <WebtoonPanelItem
-          page={item}
-          panelWidth={panelWidth}
-          panelGap={panelGap}
-          sharedHeaders={headers}
-          backgroundColor={backgroundColor}
-        />
-      ),
-      [panelWidth, panelGap, headers, backgroundColor]
+      ({ item }: ListRenderItemInfo<WebtoonStreamItem>) => {
+        if (item.type === 'divider') {
+          return (
+            <WebtoonChapterDivider
+              finishedChapter={item.finishedChapter}
+              nextChapter={item.nextChapter}
+              backgroundColor={backgroundColor}
+            />
+          );
+        }
+        return (
+          <WebtoonPanelItem
+            page={item.page}
+            panelWidth={panelWidth}
+            panelGap={panelGap}
+            sharedHeaders={item.headers}
+            backgroundColor={backgroundColor}
+          />
+        );
+      },
+      [panelWidth, panelGap, backgroundColor]
     );
 
+    const handleToggleAutoScrollPause = useCallback(() => {
+      void Haptics.selectionAsync();
+      setAutoScrollPaused((prev) => !prev);
+    }, []);
+
+    const handleDecreaseSpeed = useCallback(() => {
+      const next = Math.max(MIN_AUTO_SCROLL_SPEED, clampedAutoScrollSpeed - 1);
+      if (next !== clampedAutoScrollSpeed) {
+        void Haptics.selectionAsync();
+        onAutoScrollSpeedChange?.(next);
+      }
+    }, [clampedAutoScrollSpeed, onAutoScrollSpeedChange]);
+
+    const handleIncreaseSpeed = useCallback(() => {
+      const next = Math.min(MAX_AUTO_SCROLL_SPEED, clampedAutoScrollSpeed + 1);
+      if (next !== clampedAutoScrollSpeed) {
+        void Haptics.selectionAsync();
+        onAutoScrollSpeedChange?.(next);
+      }
+    }, [clampedAutoScrollSpeed, onAutoScrollSpeedChange]);
+
+    const handleCloseAutoScroll = useCallback(() => {
+      void Haptics.selectionAsync();
+      onAutoScrollChange?.(false);
+    }, [onAutoScrollChange]);
+
     const renderFooter = useCallback(() => {
-      if (pages.length === 0) {
+      if (streamItems.length === 0) {
         return null;
+      }
+
+      if (isContinuousMode) {
+        const busyLoading = isPreloadingNextChapter || isLoadingNextChapter;
+        return (
+          <View
+            style={[
+              styles.continuousFooterWrap,
+              {
+                paddingBottom:
+                  Math.max(insets.bottom, spacing.xl) + spacing.xl,
+                backgroundColor,
+              },
+            ]}
+          >
+            {busyLoading ? (
+              <View style={styles.continuousStatusRow}>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={styles.continuousStatusText}>
+                  Loading {nextChapterLabel ?? 'next chapter'}...
+                </Text>
+              </View>
+            ) : hasNextChapter ? (
+              <Pressable
+                onPress={handleManualPreloadTrigger}
+                style={({ pressed }) => [
+                  styles.continuousLoadPill,
+                  pressed && styles.pressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Load next chapter"
+              >
+                <Text style={styles.continuousLoadPillText}>
+                  Load {nextChapterLabel ?? 'Next Chapter'}
+                </Text>
+                <Ionicons
+                  name="arrow-down"
+                  size={14}
+                  color={colors.textPrimary}
+                />
+              </Pressable>
+            ) : (
+              <View style={styles.continuousStatusRow}>
+                <Ionicons
+                  name="checkmark-circle-outline"
+                  size={18}
+                  color={colors.textTertiary}
+                />
+                <Text style={styles.continuousEndText}>
+                  No newer chapters available
+                </Text>
+              </View>
+            )}
+          </View>
+        );
       }
 
       return (
@@ -768,15 +1259,19 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         </View>
       );
     }, [
-      pages.length,
+      streamItems.length,
+      isContinuousMode,
+      isPreloadingNextChapter,
+      isLoadingNextChapter,
       insets.bottom,
-      chapterLabel,
-      hasNextChapter,
+      backgroundColor,
       nextChapterLabel,
+      hasNextChapter,
+      handleManualPreloadTrigger,
+      chapterLabel,
       autoNextChapter,
       pullProgressStyle,
       triggerNextChapter,
-      isLoadingNextChapter,
     ]);
 
     return (
@@ -785,7 +1280,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
           <Animated.View style={[styles.canvas, zoomAnimatedStyle]}>
             <FlatList
               ref={flatListRef}
-              data={pages}
+              data={streamItems}
               renderItem={renderItem}
               keyExtractor={keyExtractor}
               contentContainerStyle={
@@ -813,6 +1308,90 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             />
           </Animated.View>
         </GestureDetector>
+
+        {/* Floating Webtoon Auto-Scroll Control Pill */}
+        {autoScrollEnabled ? (
+          <View
+            style={[
+              styles.autoScrollPillWrap,
+              { bottom: Math.max(insets.bottom, spacing.md) + 46 },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={styles.autoScrollPill}>
+              <Pressable
+                onPress={handleToggleAutoScrollPause}
+                style={({ pressed }) => [
+                  styles.autoScrollIconBtn,
+                  !autoScrollPaused && styles.autoScrollIconBtnActive,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  autoScrollPaused ? 'Resume auto-scroll' : 'Pause auto-scroll'
+                }
+              >
+                <Ionicons
+                  name={autoScrollPaused ? 'play' : 'pause'}
+                  size={14}
+                  color={colors.textPrimary}
+                />
+              </Pressable>
+
+              <Pressable
+                onPress={handleDecreaseSpeed}
+                disabled={clampedAutoScrollSpeed <= MIN_AUTO_SCROLL_SPEED}
+                style={({ pressed }) => [
+                  styles.autoScrollStepBtn,
+                  clampedAutoScrollSpeed <= MIN_AUTO_SCROLL_SPEED &&
+                    styles.autoScrollDisabled,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Decrease auto-scroll speed"
+              >
+                <Ionicons name="remove" size={14} color={colors.textSecondary} />
+              </Pressable>
+
+              <Text style={styles.autoScrollSpeedText}>
+                {clampedAutoScrollSpeed}x
+              </Text>
+
+              <Pressable
+                onPress={handleIncreaseSpeed}
+                disabled={clampedAutoScrollSpeed >= MAX_AUTO_SCROLL_SPEED}
+                style={({ pressed }) => [
+                  styles.autoScrollStepBtn,
+                  clampedAutoScrollSpeed >= MAX_AUTO_SCROLL_SPEED &&
+                    styles.autoScrollDisabled,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Increase auto-scroll speed"
+              >
+                <Ionicons name="add" size={14} color={colors.textSecondary} />
+              </Pressable>
+
+              <View style={styles.autoScrollDivider} />
+
+              <Pressable
+                onPress={handleCloseAutoScroll}
+                style={({ pressed }) => [
+                  styles.autoScrollStepBtn,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Stop auto-scroll"
+              >
+                <Ionicons name="close" size={14} color={colors.textTertiary} />
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -867,6 +1446,71 @@ const styles = StyleSheet.create({
   errorHint: {
     fontSize: 12,
     color: colors.accent,
+  },
+  dividerWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.lg,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.sm,
+  },
+  dividerHairline: {
+    flex: 1,
+    height: layout.hairline,
+    backgroundColor: colors.border,
+  },
+  dividerPill: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 1,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    maxWidth: '82%',
+  },
+  dividerText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    letterSpacing: 0.2,
+  },
+  continuousFooterWrap: {
+    paddingTop: spacing.xl,
+    paddingHorizontal: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  continuousStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  continuousStatusText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: colors.textSecondary,
+  },
+  continuousEndText: {
+    fontSize: 13,
+    color: colors.textTertiary,
+  },
+  continuousLoadPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  continuousLoadPillText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
   footerContainer: {
     paddingTop: spacing.xxxl,
@@ -928,7 +1572,7 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   pressed: {
-    opacity: 0.75,
+    opacity: 0.72,
   },
   footerAutoHint: {
     marginTop: spacing.sm + 2,
@@ -943,5 +1587,56 @@ const styles = StyleSheet.create({
   endOfSeriesText: {
     fontSize: 14,
     color: colors.textSecondary,
+  },
+  autoScrollPillWrap: {
+    position: 'absolute',
+    right: spacing.md,
+    zIndex: 8,
+  },
+  autoScrollPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(13, 13, 15, 0.88)',
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  autoScrollIconBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoScrollIconBtnActive: {
+    backgroundColor: colors.accent,
+  },
+  autoScrollStepBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoScrollDisabled: {
+    opacity: 0.32,
+  },
+  autoScrollSpeedText: {
+    minWidth: 24,
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  autoScrollDivider: {
+    width: layout.hairline,
+    height: 14,
+    backgroundColor: colors.border,
+    marginHorizontal: 2,
   },
 });

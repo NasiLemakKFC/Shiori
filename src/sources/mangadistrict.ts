@@ -5,6 +5,8 @@ import type {
   MangaDetails,
   MangaListResult,
   PageImage,
+  SourceFilterConfig,
+  SourceFilterOption,
   SourceFilterOptions,
   SourceManga,
 } from '../types/manga';
@@ -22,6 +24,142 @@ import { SourceError, type MangaSource } from './types';
 
 const SOURCE_ID = 'mangadistrict';
 const BASE_URL = 'https://mangadistrict.com';
+
+const MD_SORTS: SourceFilterOption[] = [
+  { value: 'latest', label: 'Latest' },
+  { value: 'views', label: 'Most Viewed' },
+  { value: 'trending', label: 'Trending' },
+  { value: 'rating', label: 'Rating' },
+  { value: 'alphabet', label: 'A–Z' },
+  { value: 'new-manga', label: 'New' },
+  { value: '', label: 'Relevance' },
+];
+
+const MD_STATUSES: SourceFilterOption[] = [
+  { value: 'ongoing', label: 'Ongoing' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'hiatus', label: 'Hiatus' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const MD_FALLBACK_GENRES: SourceFilterOption[] = [
+  { value: 'action', label: 'Action' },
+  { value: 'adult', label: 'Adult' },
+  { value: 'adventure', label: 'Adventure' },
+  { value: 'comedy', label: 'Comedy' },
+  { value: 'drama', label: 'Drama' },
+  { value: 'ecchi', label: 'Ecchi' },
+  { value: 'fantasy', label: 'Fantasy' },
+  { value: 'harem', label: 'Harem' },
+  { value: 'historical', label: 'Historical' },
+  { value: 'horror', label: 'Horror' },
+  { value: 'isekai', label: 'Isekai' },
+  { value: 'josei', label: 'Josei' },
+  { value: 'manga', label: 'Manga' },
+  { value: 'manhua', label: 'Manhua' },
+  { value: 'manhwa', label: 'Manhwa' },
+  { value: 'martial-arts', label: 'Martial Arts' },
+  { value: 'mature', label: 'Mature' },
+  { value: 'mystery', label: 'Mystery' },
+  { value: 'psychological', label: 'Psychological' },
+  { value: 'romance', label: 'Romance' },
+  { value: 'school-life', label: 'School Life' },
+  { value: 'sci-fi', label: 'Sci-Fi' },
+  { value: 'seinen', label: 'Seinen' },
+  { value: 'shoujo', label: 'Shoujo' },
+  { value: 'shounen', label: 'Shounen' },
+  { value: 'slice-of-life', label: 'Slice of Life' },
+  { value: 'smut', label: 'Smut' },
+  { value: 'supernatural', label: 'Supernatural' },
+  { value: 'tragedy', label: 'Tragedy' },
+  { value: 'webtoons', label: 'Webtoons' },
+];
+
+const MD_SORT_MAP: Record<string, string> = {
+  latest: 'latest',
+  updated: 'latest',
+  popular: 'views',
+  views: 'views',
+  trending: 'trending',
+  rating: 'rating',
+  title: 'alphabet',
+  alphabet: 'alphabet',
+  new: 'new-manga',
+  'new-manga': 'new-manga',
+};
+
+const MD_STATUS_MAP: Record<string, string> = {
+  ongoing: 'on-going',
+  'on-going': 'on-going',
+  completed: 'end',
+  end: 'end',
+  hiatus: 'on-hold',
+  'on-hold': 'on-hold',
+  cancelled: 'canceled',
+  canceled: 'canceled',
+  dropped: 'canceled',
+  upcoming: 'upcoming',
+};
+
+let cachedGenres: SourceFilterOption[] | null = null;
+
+function titleCaseSlug(slug: string): string {
+  return slug
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+async function fetchMangaDistrictGenres(): Promise<SourceFilterOption[]> {
+  if (cachedGenres) {
+    return cachedGenres;
+  }
+  try {
+    const searchUrl = `${BASE_URL}/?s=&post_type=wp-manga`;
+    const html = await sourceFetchText(SOURCE_ID, searchUrl, {
+      referer: `${BASE_URL}/`,
+      challengeUrl: searchUrl,
+    });
+    const root = parse(html);
+    const labelByFor = new Map<string, string>();
+    for (const labelEl of root.querySelectorAll('label[for]')) {
+      const forAttr = labelEl.getAttribute('for')?.trim();
+      const text = decodeHtmlEntities(labelEl.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (forAttr && text) {
+        labelByFor.set(forAttr, text);
+      }
+    }
+
+    const inputs = root.querySelectorAll('input[name="genre[]"]');
+    const seen = new Set<string>();
+    const options: SourceFilterOption[] = [];
+    for (const input of inputs) {
+      const value = (input.getAttribute('value') ?? '').trim().toLowerCase();
+      if (!value || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      const id = input.getAttribute('id')?.trim();
+      const label =
+        (id ? labelByFor.get(id) : undefined) ||
+        decodeHtmlEntities(input.parentNode?.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim() ||
+        titleCaseSlug(value);
+      options.push({ value, label });
+    }
+    if (options.length > 0) {
+      cachedGenres = options;
+      return options;
+    }
+  } catch {
+    // Fall back to curated genres when offline or challenged.
+  }
+  return MD_FALLBACK_GENRES;
+}
 
 function extractSlug(mangaIdOrUrl: string): string {
   const trimmed = mangaIdOrUrl.trim().replace(/\/+$/, '');
@@ -167,19 +305,65 @@ export const mangaDistrictSource: MangaSource = {
   async search(
     query: string,
     page = 1,
-    _filters?: SourceFilterOptions
+    filters?: SourceFilterOptions
   ): Promise<MangaListResult> {
     const safePage = Math.max(1, page);
-    const encoded = encodeURIComponent(query.trim());
-    const url =
-      safePage <= 1
-        ? `${BASE_URL}/?s=${encoded}&post_type=wp-manga`
-        : `${BASE_URL}/page/${safePage}/?s=${encoded}&post_type=wp-manga`;
+    const queryParts: string[] = [
+      `s=${encodeURIComponent(query.trim())}`,
+      'post_type=wp-manga',
+    ];
+
+    if (filters?.sort) {
+      const mappedSort = MD_SORT_MAP[filters.sort.toLowerCase().trim()];
+      if (mappedSort) {
+        queryParts.push(`m_orderby=${encodeURIComponent(mappedSort)}`);
+      }
+    }
+
+    if (filters?.status) {
+      const mappedStatus = MD_STATUS_MAP[filters.status.toLowerCase().trim()];
+      if (mappedStatus) {
+        queryParts.push(`status[]=${encodeURIComponent(mappedStatus)}`);
+      }
+    }
+
+    if (filters?.genres && filters.genres.length > 0) {
+      const slugs = Array.from(
+        new Set(
+          filters.genres
+            .map((g) => g.trim().toLowerCase())
+            .filter((g) => g.length > 0)
+        )
+      );
+      for (const slug of slugs) {
+        queryParts.push(`genre[]=${encodeURIComponent(slug)}`);
+      }
+      if (slugs.length > 1) {
+        queryParts.push('op=1');
+      }
+    }
+
+    const pathPrefix = safePage <= 1 ? '' : `/page/${safePage}`;
+    const url = `${BASE_URL}${pathPrefix}/?${queryParts.join('&')}`;
     const html = await sourceFetchText(SOURCE_ID, url, {
       referer: `${BASE_URL}/`,
       challengeUrl: url,
     });
     return parseListPage(html, safePage);
+  },
+
+  async getFilterConfig(): Promise<SourceFilterConfig> {
+    const genres = await fetchMangaDistrictGenres();
+    return {
+      supportsQuery: true,
+      supportsOrder: false,
+      supportsExcludeGenres: false,
+      sorts: MD_SORTS,
+      statuses: MD_STATUSES,
+      types: [],
+      genres,
+      defaultSort: 'latest',
+    };
   },
 
   async getMangaDetails(mangaIdOrUrl: string): Promise<MangaDetails> {

@@ -3,6 +3,8 @@ import type {
   MangaDetails,
   MangaListResult,
   PageImage,
+  SourceFilterConfig,
+  SourceFilterOption,
   SourceFilterOptions,
   SourceManga,
 } from '../types/manga';
@@ -98,6 +100,122 @@ interface AsuraChapterPagesResponse {
     } | null;
   };
 }
+
+interface AsuraGenresResponse {
+  data?: AsuraGenre[];
+}
+
+const ASURA_SORTS: SourceFilterOption[] = [
+  { value: 'popular', label: 'Popular' },
+  { value: 'latest', label: 'Latest' },
+  { value: 'rating', label: 'Rating' },
+  { value: 'title', label: 'Title' },
+];
+
+const ASURA_STATUSES: SourceFilterOption[] = [
+  { value: 'ongoing', label: 'Ongoing' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'hiatus', label: 'Hiatus' },
+  { value: 'dropped', label: 'Dropped' },
+];
+
+const ASURA_TYPES: SourceFilterOption[] = [
+  { value: 'manhwa', label: 'Manhwa' },
+  { value: 'manga', label: 'Manga' },
+  { value: 'manhua', label: 'Manhua' },
+];
+
+const ASURA_FALLBACK_GENRES: SourceFilterOption[] = [
+  { value: 'action', label: 'Action' },
+  { value: 'adventure', label: 'Adventure' },
+  { value: 'comedy', label: 'Comedy' },
+  { value: 'drama', label: 'Drama' },
+  { value: 'fantasy', label: 'Fantasy' },
+  { value: 'historical', label: 'Historical' },
+  { value: 'horror', label: 'Horror' },
+  { value: 'isekai', label: 'Isekai' },
+  { value: 'magic', label: 'Magic' },
+  { value: 'martial-arts', label: 'Martial Arts' },
+  { value: 'monsters', label: 'Monsters' },
+  { value: 'murim', label: 'Murim' },
+  { value: 'mystery', label: 'Mystery' },
+  { value: 'necromancer', label: 'Necromancer' },
+  { value: 'overpowered', label: 'Overpowered' },
+  { value: 'psychological', label: 'Psychological' },
+  { value: 'regression', label: 'Regression' },
+  { value: 'reincarnation', label: 'Reincarnation' },
+  { value: 'romance', label: 'Romance' },
+  { value: 'school-life', label: 'School Life' },
+  { value: 'sci-fi', label: 'Sci-Fi' },
+  { value: 'seinen', label: 'Seinen' },
+  { value: 'shounen', label: 'Shounen' },
+  { value: 'slice-of-life', label: 'Slice of Life' },
+  { value: 'sports', label: 'Sports' },
+  { value: 'supernatural', label: 'Supernatural' },
+  { value: 'system', label: 'System' },
+  { value: 'thriller', label: 'Thriller' },
+  { value: 'tragedy', label: 'Tragedy' },
+];
+
+let cachedGenres: SourceFilterOption[] | null = null;
+
+function slugifyGenre(name: string): string {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+async function fetchAsuraGenres(): Promise<SourceFilterOption[]> {
+  if (cachedGenres) {
+    return cachedGenres;
+  }
+  try {
+    const json = await sourceFetchJson<AsuraGenresResponse>(
+      SOURCE_ID,
+      `${API_BASE_URL}/genres`,
+      asuraApiOptions()
+    );
+    const seen = new Set<string>();
+    const options: SourceFilterOption[] = [];
+    for (const item of json.data ?? []) {
+      const label = decodeHtmlEntities(item.name ?? '').trim();
+      const value = (item.slug?.trim() || slugifyGenre(label)).toLowerCase();
+      if (!value || !label || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      options.push({ value, label });
+    }
+    if (options.length > 0) {
+      cachedGenres = options;
+      return options;
+    }
+  } catch {
+    // Fall back to curated genres when offline or challenged.
+  }
+  return ASURA_FALLBACK_GENRES;
+}
+
+const ASURA_SORT_MAP: Record<string, string> = {
+  popular: 'popular',
+  latest: 'latest',
+  updated: 'latest',
+  rating: 'rating',
+  title: 'title',
+};
+
+const ASURA_STATUS_MAP: Record<string, string> = {
+  ongoing: 'ongoing',
+  completed: 'completed',
+  hiatus: 'hiatus',
+  dropped: 'dropped',
+  cancelled: 'dropped',
+  canceled: 'dropped',
+};
+
+const ASURA_TYPE_SET = new Set(['manhwa', 'manga', 'manhua']);
 
 /**
  * Mandatory headers on EVERY Asura Scans API call to avoid 403 rejections.
@@ -252,20 +370,59 @@ export const asuraScansSource: MangaSource = {
     filters?: SourceFilterOptions
   ): Promise<MangaListResult> {
     const params: Record<string, string> = {};
-    if (query.trim().length > 0) {
-      params.search = query.trim();
+    const trimmedQuery = query.trim();
+    if (trimmedQuery.length > 0) {
+      params.search = trimmedQuery;
     }
     if (filters?.sort) {
-      const sortMap: Record<NonNullable<SourceFilterOptions['sort']>, string> = {
-        popular: 'popular',
-        latest: 'latest',
-        updated: 'latest',
-        rating: 'rating',
-      };
-      params.sort = sortMap[filters.sort];
-      params.order = 'desc';
+      const mappedSort = ASURA_SORT_MAP[filters.sort.toLowerCase().trim()];
+      if (mappedSort) {
+        params.sort = mappedSort;
+        params.order = filters.order === 'asc' ? 'asc' : 'desc';
+      }
+    } else if (filters?.order === 'asc' || filters?.order === 'desc') {
+      params.sort = 'popular';
+      params.order = filters.order;
+    }
+    if (filters?.status) {
+      const mappedStatus = ASURA_STATUS_MAP[filters.status.toLowerCase().trim()];
+      if (mappedStatus) {
+        params.status = mappedStatus;
+      }
+    }
+    if (filters?.type) {
+      const normalizedType = filters.type.toLowerCase().trim();
+      if (ASURA_TYPE_SET.has(normalizedType)) {
+        params.type = normalizedType;
+      }
+    }
+    if (filters?.genres && filters.genres.length > 0) {
+      const slugs = Array.from(
+        new Set(
+          filters.genres
+            .map((g) => g.trim().toLowerCase())
+            .filter((g) => g.length > 0)
+        )
+      );
+      if (slugs.length > 0) {
+        params.genres = slugs.join(',');
+      }
     }
     return fetchSeriesList(page, params);
+  },
+
+  async getFilterConfig(): Promise<SourceFilterConfig> {
+    const genres = await fetchAsuraGenres();
+    return {
+      supportsQuery: true,
+      supportsOrder: true,
+      supportsExcludeGenres: false,
+      sorts: ASURA_SORTS,
+      statuses: ASURA_STATUSES,
+      types: ASURA_TYPES,
+      genres,
+      defaultSort: 'popular',
+    };
   },
 
   async getMangaDetails(mangaIdOrUrl: string): Promise<MangaDetails> {

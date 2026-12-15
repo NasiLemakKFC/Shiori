@@ -12,13 +12,37 @@ import { getSourceById } from '../sources';
 import { colors, layout, radii, spacing } from '../theme/tokens';
 import { AnimatedPressable } from './motion';
 
+const SOURCE_MONOGRAM_MAP: Record<string, string> = {
+  asurascans: 'AS',
+  omegascans: 'OS',
+  mgeko: 'MG',
+  mangadistrict: 'MD',
+};
+
+function getSourceMonogram(sourceId: string, sourceName?: string): string {
+  const preset = SOURCE_MONOGRAM_MAP[sourceId];
+  if (preset) return preset;
+  const label = sourceName?.trim() || sourceId;
+  const initials = label
+    .split(/[\s_-]+/)
+    .map((part) => part[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+  return initials || 'MS';
+}
+
 export interface MangaCardProps {
   title: string;
   coverUrl: string;
   sourceId: string;
+  sourceName?: string;
   unreadCount?: number;
   isPrivate?: boolean;
   showPrivateBadge?: boolean;
+  showSourceBadge?: boolean;
+  showQuickResume?: boolean;
+  onQuickResume?: () => void;
   badgeLabel?: string;
   onPress: () => void;
   onLongPress?: () => void;
@@ -30,9 +54,13 @@ function MangaCardBase({
   title,
   coverUrl,
   sourceId,
+  sourceName,
   unreadCount = 0,
   isPrivate = false,
   showPrivateBadge = false,
+  showSourceBadge = false,
+  showQuickResume = false,
+  onQuickResume,
   badgeLabel,
   onPress,
   onLongPress,
@@ -49,6 +77,11 @@ function MangaCardBase({
   }, [coverUrl, sourceId]);
 
   const formattedUnread = unreadCount > 999 ? '999+' : String(unreadCount);
+  const sourceMonogram = useMemo(
+    () => (showSourceBadge ? getSourceMonogram(sourceId, sourceName) : ''),
+    [showSourceBadge, sourceId, sourceName],
+  );
+  const hasQuickResume = Boolean(showQuickResume && onQuickResume);
 
   return (
     <AnimatedPressable
@@ -104,16 +137,25 @@ function MangaCardBase({
           </View>
         ) : null}
 
-        {/* Top-right private lock badge or optional label */}
-        {isPrivate && showPrivateBadge ? (
-          <View style={styles.lockBadge}>
-            <Ionicons name="lock-closed" size={11} color="#FFFFFF" />
-          </View>
-        ) : badgeLabel ? (
-          <View style={styles.labelBadge}>
-            <Text style={styles.labelBadgeText} numberOfLines={1}>
-              {badgeLabel}
-            </Text>
+        {/* Top-right badges: source monogram, private lock, or custom label */}
+        {(isPrivate && showPrivateBadge) || showSourceBadge || badgeLabel ? (
+          <View style={styles.topRightStack}>
+            {showSourceBadge && !badgeLabel ? (
+              <View style={styles.sourceBadge}>
+                <Text style={styles.sourceBadgeText}>{sourceMonogram}</Text>
+              </View>
+            ) : null}
+            {isPrivate && showPrivateBadge ? (
+              <View style={styles.lockBadge}>
+                <Ionicons name="lock-closed" size={11} color="#FFFFFF" />
+              </View>
+            ) : badgeLabel ? (
+              <View style={styles.labelBadge}>
+                <Text style={styles.labelBadgeText} numberOfLines={1}>
+                  {badgeLabel}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -124,11 +166,43 @@ function MangaCardBase({
           <View style={styles.scrimBottom} />
         </View>
 
-        <View pointerEvents="none" style={styles.titleOverlay}>
+        <View
+          pointerEvents="none"
+          style={[
+            styles.titleOverlay,
+            hasQuickResume && styles.titleOverlayWithPlay,
+          ]}
+        >
           <Text style={styles.title} numberOfLines={2}>
             {title}
           </Text>
         </View>
+
+        {/* Docked bottom-right translucent Quick-Resume Play button */}
+        {hasQuickResume ? (
+          <AnimatedPressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onQuickResume?.();
+            }}
+            pressScale={0.88}
+            haptic="light"
+            hitSlop={layout.hitSlop}
+            style={[
+              styles.quickResumeBtn,
+              isPrivate && styles.quickResumeBtnPrivate,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={`Quick resume ${title}`}
+          >
+            <Ionicons
+              name="play"
+              size={12}
+              color="#FFFFFF"
+              style={styles.quickResumeIcon}
+            />
+          </AnimatedPressable>
+        ) : null}
       </View>
     </AnimatedPressable>
   );
@@ -201,10 +275,32 @@ const styles = StyleSheet.create({
     color: colors.unreadBadgeText,
     fontVariant: ['tabular-nums'],
   },
-  lockBadge: {
+  topRightStack: {
     position: 'absolute',
     top: spacing.xs + 2,
     right: spacing.xs + 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  sourceBadge: {
+    height: 20,
+    minWidth: 24,
+    paddingHorizontal: 5,
+    borderRadius: radii.sm - 2,
+    backgroundColor: 'rgba(10, 10, 14, 0.78)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sourceBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    color: colors.textPrimary,
+  },
+  lockBadge: {
     width: 22,
     height: 20,
     borderRadius: radii.sm - 2,
@@ -220,9 +316,6 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   labelBadge: {
-    position: 'absolute',
-    top: spacing.xs + 2,
-    right: spacing.xs + 2,
     maxWidth: 74,
     paddingHorizontal: 6,
     height: 20,
@@ -266,6 +359,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingBottom: spacing.sm,
     paddingTop: spacing.xs,
+  },
+  titleOverlayWithPlay: {
+    paddingRight: 38,
+  },
+  quickResumeBtn: {
+    position: 'absolute',
+    right: spacing.xs + 2,
+    bottom: spacing.xs + 2,
+    width: 28,
+    height: 28,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(91, 141, 239, 0.88)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.45,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  quickResumeBtnPrivate: {
+    backgroundColor: 'rgba(168, 85, 247, 0.88)',
+  },
+  quickResumeIcon: {
+    marginLeft: 1.5,
   },
   title: {
     fontSize: 12,

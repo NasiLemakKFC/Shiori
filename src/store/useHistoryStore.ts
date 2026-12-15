@@ -6,9 +6,24 @@ import {
   recordHistory,
   type RecordHistoryInput,
 } from '../db/historyRepo';
+import { extractSourceMangaId } from '../db/keys';
 import type { HistoryEntry } from '../types/manga';
 import { useSettingsStore } from './useSettingsStore';
 import { onVaultLock, useVaultStore } from './useVaultStore';
+
+function isSameMangaHistoryEntry(
+  item: HistoryEntry,
+  target: HistoryEntry,
+): boolean {
+  if (item.id === target.id || item.mangaId === target.mangaId) {
+    return true;
+  }
+  return (
+    item.sourceId === target.sourceId &&
+    extractSourceMangaId(item.sourceId, item.mangaId) ===
+      extractSourceMangaId(target.sourceId, target.mangaId)
+  );
+}
 
 export interface HistoryStoreState {
   normalHistory: HistoryEntry[];
@@ -71,11 +86,19 @@ export const useHistoryStore = create<HistoryStoreState>((set) => ({
         set((state) => ({
           privateHistory: [
             saved,
-            ...state.privateHistory.filter((item) => item.id !== saved.id),
+            ...state.privateHistory.filter(
+              (item) => !isSameMangaHistoryEntry(item, saved),
+            ),
           ],
-          // Ensure this entry never remains in normalHistory
+          // Ensure this manga never remains in normalHistory
           normalHistory: state.normalHistory.filter(
-            (item) => item.id !== saved.id,
+            (item) => !isSameMangaHistoryEntry(item, saved),
+          ),
+        }));
+      } else {
+        set((state) => ({
+          normalHistory: state.normalHistory.filter(
+            (item) => !isSameMangaHistoryEntry(item, saved),
           ),
         }));
       }
@@ -83,8 +106,13 @@ export const useHistoryStore = create<HistoryStoreState>((set) => ({
       set((state) => ({
         normalHistory: [
           saved,
-          ...state.normalHistory.filter((item) => item.id !== saved.id),
+          ...state.normalHistory.filter(
+            (item) => !isSameMangaHistoryEntry(item, saved),
+          ),
         ],
+        privateHistory: state.privateHistory.filter(
+          (item) => !isSameMangaHistoryEntry(item, saved),
+        ),
       }));
     }
 

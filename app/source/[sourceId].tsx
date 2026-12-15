@@ -11,6 +11,7 @@ import {
   FlatList,
   type ListRenderItemInfo,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -28,13 +29,20 @@ import {
   AnimatedPanel,
   AnimatedPressable,
   AnimatedSegmentedControl,
+  countActiveSourceFilters,
+  SourceFilterSheet,
   type SegmentedOption,
 } from '../../src/components';
 import { saveCookies } from '../../src/db';
 import { CloudflareWebViewModal } from '../../src/features/cloudflare';
 import { CloudflareRequiredError, getSourceById } from '../../src/sources';
 import { colors, layout, radii, spacing } from '../../src/theme/tokens';
-import type { MangaListResult, SourceManga } from '../../src/types/manga';
+import type {
+  MangaListResult,
+  SourceFilterConfig,
+  SourceFilterOptions,
+  SourceManga,
+} from '../../src/types/manga';
 
 type CatalogTab = 'popular' | 'latest';
 
@@ -143,6 +151,13 @@ export default function SourceCatalogScreen() {
   const [searchDraft, setSearchDraft] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
 
+  const [filterConfig, setFilterConfig] = useState<SourceFilterConfig | null>(
+    null,
+  );
+  const [loadingFilterConfig, setLoadingFilterConfig] = useState(false);
+  const [activeFilters, setActiveFilters] = useState<SourceFilterOptions>({});
+  const [filterSheetVisible, setFilterSheetVisible] = useState(false);
+
   const [items, setItems] = useState<SourceManga[]>([]);
   const [page, setPage] = useState(1);
   const [hasNextPage, setHasNextPage] = useState(false);
@@ -157,12 +172,91 @@ export default function SourceCatalogScreen() {
   const requestSeqRef = useRef(0);
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
+  const activeFilterCount = useMemo(
+    () => countActiveSourceFilters(activeFilters, filterConfig?.defaultSort),
+    [activeFilters, filterConfig?.defaultSort],
+  );
+  const hasActiveFilters = activeFilterCount > 0;
+  const filtersKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters]);
+
+  // Load source filter config on mount / source change
+  useEffect(() => {
+    let cancelled = false;
+    setActiveFilters({});
+    setFilterConfig(null);
+
+    if (!source?.getFilterConfig) {
+      setLoadingFilterConfig(false);
+      return;
+    }
+
+    setLoadingFilterConfig(true);
+    void source
+      .getFilterConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          setFilterConfig(cfg);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: filter sheet will show unavailable fallback
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingFilterConfig(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [source]);
+
+  const activeFilterPills = useMemo(() => {
+    if (!hasActiveFilters) return [];
+    const pills: { key: string; label: string; excluded?: boolean }[] = [];
+
+    if (activeFilters.sort && activeFilters.sort !== filterConfig?.defaultSort) {
+      const sortLabel =
+        filterConfig?.sorts.find((s) => s.value === activeFilters.sort)?.label ??
+        activeFilters.sort;
+      pills.push({ key: `sort:${activeFilters.sort}`, label: `Sort: ${sortLabel}` });
+    }
+    if (activeFilters.order === 'asc') {
+      pills.push({ key: 'order:asc', label: 'Asc' });
+    }
+    if (activeFilters.status) {
+      const statusLabel =
+        filterConfig?.statuses.find((s) => s.value === activeFilters.status)
+          ?.label ?? activeFilters.status;
+      pills.push({ key: `status:${activeFilters.status}`, label: statusLabel });
+    }
+    if (activeFilters.type) {
+      const typeLabel =
+        filterConfig?.types.find((t) => t.value === activeFilters.type)?.label ??
+        activeFilters.type;
+      pills.push({ key: `type:${activeFilters.type}`, label: typeLabel });
+    }
+    for (const g of activeFilters.genres ?? []) {
+      const label =
+        filterConfig?.genres.find((item) => item.value === g)?.label ?? g;
+      pills.push({ key: `inc:${g}`, label });
+    }
+    for (const g of activeFilters.excludeGenres ?? []) {
+      const label =
+        filterConfig?.genres.find((item) => item.value === g)?.label ?? g;
+      pills.push({ key: `exc:${g}`, label: `− ${label}`, excluded: true });
+    }
+    return pills;
+  }, [activeFilters, filterConfig, hasActiveFilters]);
+
   const fetchCatalogPage = useCallback(
     async (
       targetPage: number,
       mode: 'initial' | 'refresh' | 'more',
       overrideTab?: CatalogTab,
       overrideQuery?: string,
+      overrideFilters?: SourceFilterOptions,
     ) => {
       if (!source) {
         setLoading(false);
@@ -172,6 +266,9 @@ export default function SourceCatalogScreen() {
       const seq = ++requestSeqRef.current;
       const tab = overrideTab ?? activeTab;
       const query = (overrideQuery ?? submittedQuery).trim();
+      const filters = overrideFilters ?? activeFilters;
+      const filtersEnabled =
+        countActiveSourceFilters(filters, filterConfig?.defaultSort) > 0;
 
       if (mode === 'initial') {
         setLoading(true);
@@ -185,8 +282,12 @@ export default function SourceCatalogScreen() {
 
       try {
         let result: MangaListResult;
-        if (query.length > 0) {
-          result = await source.search(query, targetPage);
+        if (query.length > 0 || filtersEnabled) {
+          result = await source.search(
+            query,
+            targetPage,
+            filtersEnabled ? filters : undefined,
+          );
         } else if (tab === 'popular') {
           result = await source.getPopular(targetPage);
         } else {
@@ -223,7 +324,7 @@ export default function SourceCatalogScreen() {
           setCfChallengeUrl(err.challengeUrl || source.baseUrl);
           setCfModalVisible(true);
           pendingRetryRef.current = () => {
-            void fetchCatalogPage(targetPage, mode, tab, query);
+            void fetchCatalogPage(targetPage, mode, tab, query, filters);
           };
           setErrorMessage(
             `Cloudflare verification required for ${source.name}.`,
@@ -243,16 +344,24 @@ export default function SourceCatalogScreen() {
         }
       }
     },
-    [source, activeTab, submittedQuery],
+    [source, activeTab, submittedQuery, activeFilters, filterConfig?.defaultSort],
   );
 
-  // Initial load & reload on tab or submitted query change
+  // Initial load & reload on tab, submitted query, or active filters change
   useEffect(() => {
     setItems([]);
     setPage(1);
     setHasNextPage(false);
-    void fetchCatalogPage(1, 'initial', activeTab, submittedQuery);
-  }, [source, activeTab, submittedQuery, fetchCatalogPage]);
+    void fetchCatalogPage(1, 'initial', activeTab, submittedQuery, activeFilters);
+  }, [source, activeTab, submittedQuery, filtersKey, fetchCatalogPage]);
+
+  const handleApplyFilters = useCallback((nextFilters: SourceFilterOptions) => {
+    setActiveFilters(nextFilters);
+  }, []);
+
+  const handleResetFilters = useCallback(() => {
+    setActiveFilters({});
+  }, []);
 
   const handleSelectTab = useCallback(
     (nextTab: CatalogTab) => {
@@ -499,6 +608,34 @@ export default function SourceCatalogScreen() {
               />
             </AnimatedPressable>
 
+            {source.getFilterConfig ? (
+              <AnimatedPressable
+                onPress={() => setFilterSheetVisible(true)}
+                hitSlop={layout.hitSlop}
+                pressScale={0.9}
+                haptic="selection"
+                style={[
+                  styles.iconButton,
+                  hasActiveFilters && styles.iconButtonActive,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Filter source catalog"
+              >
+                <Ionicons
+                  name="options-outline"
+                  size={21}
+                  color={hasActiveFilters ? colors.accent : colors.textPrimary}
+                />
+                {activeFilterCount > 0 ? (
+                  <View style={styles.filterBadge}>
+                    <Text style={styles.filterBadgeText}>
+                      {activeFilterCount > 9 ? '9+' : activeFilterCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </AnimatedPressable>
+            ) : null}
+
             <AnimatedPressable
               onPress={handleOpenWebView}
               hitSlop={layout.hitSlop}
@@ -516,7 +653,7 @@ export default function SourceCatalogScreen() {
             </AnimatedPressable>
           </View>
 
-          {/* Animated Segmented Control or Active Search Banner */}
+          {/* Animated Segmented Control or Active Search / Filter Summary */}
           {submittedQuery.length > 0 ? (
             <View style={styles.activeQueryBar}>
               <Text style={styles.activeQueryText} numberOfLines={1}>
@@ -533,7 +670,7 @@ export default function SourceCatalogScreen() {
                 <Text style={styles.clearLink}>Clear</Text>
               </AnimatedPressable>
             </View>
-          ) : (
+          ) : !hasActiveFilters ? (
             <View style={styles.segmentContainer}>
               <AnimatedSegmentedControl<CatalogTab>
                 options={CATALOG_TAB_OPTIONS}
@@ -543,13 +680,56 @@ export default function SourceCatalogScreen() {
                 size="sm"
               />
             </View>
-          )}
+          ) : null}
+
+          {hasActiveFilters ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterStripContent}
+            >
+              <AnimatedPressable
+                onPress={handleResetFilters}
+                pressScale={0.94}
+                haptic="selection"
+                style={styles.clearFiltersChip}
+                accessibilityRole="button"
+                accessibilityLabel="Clear all filters"
+              >
+                <Ionicons name="close-circle" size={14} color={colors.accent} />
+                <Text style={styles.clearFiltersText}>Clear filters</Text>
+              </AnimatedPressable>
+
+              {activeFilterPills.map((pill) => (
+                <AnimatedPressable
+                  key={pill.key}
+                  onPress={() => setFilterSheetVisible(true)}
+                  pressScale={0.95}
+                  haptic="selection"
+                  style={[
+                    styles.activeFilterPill,
+                    pill.excluded && styles.activeFilterPillExcluded,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.activeFilterPillText,
+                      pill.excluded && styles.activeFilterPillTextExcluded,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {pill.label}
+                  </Text>
+                </AnimatedPressable>
+              ))}
+            </ScrollView>
+          ) : null}
         </BlurView>
       </View>
 
       {/* Smoothly Transitioning Catalog Grid / States */}
       <AnimatedPanel
-        transitionKey={`${activeTab}:${submittedQuery}`}
+        transitionKey={`${activeTab}:${submittedQuery}:${filtersKey}`}
         style={styles.panelContainer}
       >
         {loading && items.length === 0 ? (
@@ -618,8 +798,22 @@ export default function SourceCatalogScreen() {
                 <Text style={styles.emptySubtitle}>
                   {submittedQuery
                     ? `No matches for “${submittedQuery}” on ${source.name}.`
-                    : `Nothing returned by ${source.name} yet.`}
+                    : hasActiveFilters
+                      ? `No series match your active filters on ${source.name}.`
+                      : `Nothing returned by ${source.name} yet.`}
                 </Text>
+                {hasActiveFilters ? (
+                  <AnimatedPressable
+                    onPress={handleResetFilters}
+                    pressScale={0.95}
+                    haptic="selection"
+                    style={styles.secondaryButton}
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      Clear filters
+                    </Text>
+                  </AnimatedPressable>
+                ) : null}
               </View>
             }
             refreshControl={
@@ -632,6 +826,18 @@ export default function SourceCatalogScreen() {
           />
         )}
       </AnimatedPanel>
+
+      {/* Scan Filter Bottom Sheet */}
+      <SourceFilterSheet
+        visible={filterSheetVisible}
+        sourceName={source.name}
+        config={filterConfig}
+        loadingConfig={loadingFilterConfig}
+        value={activeFilters}
+        onApply={handleApplyFilters}
+        onReset={handleResetFilters}
+        onClose={() => setFilterSheetVisible(false)}
+      />
 
       {/* Built-in Cloudflare WebView Modal */}
       <CloudflareWebViewModal
@@ -680,6 +886,73 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  iconButtonActive: {
+    backgroundColor: colors.accentMuted,
+  },
+  filterBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: colors.surface,
+  },
+  filterBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: colors.textOnAccent,
+    fontVariant: ['tabular-nums'],
+  },
+  filterStripContent: {
+    paddingHorizontal: GRID_PADDING,
+    paddingBottom: spacing.sm + 2,
+    gap: spacing.xs + 2,
+    alignItems: 'center',
+  },
+  clearFiltersChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentMuted,
+    borderWidth: layout.hairline,
+    borderColor: colors.accent,
+  },
+  clearFiltersText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.accent,
+  },
+  activeFilterPill: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  activeFilterPillExcluded: {
+    backgroundColor: colors.dangerMuted,
+    borderColor: colors.danger,
+  },
+  activeFilterPillText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: colors.textPrimary,
+  },
+  activeFilterPillTextExcluded: {
+    color: colors.danger,
+    textDecorationLine: 'line-through',
   },
   titleBlock: {
     flex: 1,

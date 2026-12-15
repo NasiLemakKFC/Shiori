@@ -248,6 +248,110 @@ export async function markChaptersRead(
 }
 
 /**
+ * Marks all chapters of a manga with `chapter_number < chapterNumber` as read or unread,
+ * recalculates the parent manga's unread count, and returns the count of chapters updated.
+ */
+export async function markPreviousChaptersRead(
+  sourceId: string,
+  mangaId: string,
+  chapterNumber: number,
+  isRead = true,
+): Promise<number> {
+  const db = await getDb();
+  const mangaKey = makeMangaKey(sourceId, mangaId);
+
+  return runInTransaction(db, async (txn) => {
+    const result = await txn.runAsync(
+      `UPDATE chapters
+       SET is_read = ?
+       WHERE manga_id = ?
+         AND chapter_number < ?`,
+      [isRead ? 1 : 0, mangaKey, chapterNumber],
+    );
+    await recalculateMangaChapterCounts(sourceId, mangaKey, txn);
+    return result.changes;
+  });
+}
+
+/**
+ * Finds the best chapter to resume for Library Quick-Resume play buttons:
+ * 1. Most recently read unfinished chapter (from `manga.last_read_chapter_id` or in-progress `last_page_read > 0`)
+ * 2. If the last-read chapter is finished, the next lowest-numbered unread chapter after it
+ * 3. Lowest-numbered unread chapter overall
+ * 4. Lowest-numbered chapter (e.g. Chapter 1) as fallback
+ * Returns `null` if no chapters are cached for this manga.
+ */
+export async function getResumeChapter(
+  sourceId: string,
+  mangaId: string,
+): Promise<Chapter | null> {
+  const db = await getDb();
+  const mangaKey = makeMangaKey(sourceId, mangaId);
+
+  const [mangaRow, chapterRows] = await Promise.all([
+    db.getFirstAsync<{
+      last_read_chapter_id: string | null;
+      last_read_chapter_number: number | null;
+    }>(
+      `SELECT last_read_chapter_id, last_read_chapter_number
+       FROM manga
+       WHERE id = ?
+       LIMIT 1`,
+      [mangaKey],
+    ),
+    db.getAllAsync<ChapterRow>(
+      `SELECT * FROM chapters
+       WHERE manga_id = ?
+       ORDER BY chapter_number ASC, COALESCE(uploaded_at, fetched_at) ASC`,
+      [mangaKey],
+    ),
+  ]);
+
+  if (chapterRows.length === 0) {
+    return null;
+  }
+
+  const chapters = chapterRows.map(mapChapterRow);
+  const readableChapters = chapters.filter((ch) => !ch.isLocked);
+  const pool = readableChapters.length > 0 ? readableChapters : chapters;
+
+  // 1. Check manga's last_read_chapter_id
+  if (mangaRow?.last_read_chapter_id) {
+    const targetRawId = extractChapterId(mangaKey, mangaRow.last_read_chapter_id);
+    const lastRead = pool.find((ch) => ch.id === targetRawId);
+    if (lastRead) {
+      if (!lastRead.isRead) {
+        return lastRead;
+      }
+      // Last read chapter is finished — pick next unread chapter after it
+      const nextUnread = pool.find(
+        (ch) => !ch.isRead && ch.chapterNumber > lastRead.chapterNumber,
+      );
+      if (nextUnread) {
+        return nextUnread;
+      }
+    }
+  }
+
+  // 2. Check any unfinished chapter with saved page progress (highest chapter number first)
+  for (let i = pool.length - 1; i >= 0; i -= 1) {
+    const ch = pool[i];
+    if (!ch.isRead && (ch.lastPageRead ?? 0) > 0) {
+      return ch;
+    }
+  }
+
+  // 3. Lowest-numbered unread chapter
+  const firstUnread = pool.find((ch) => !ch.isRead);
+  if (firstUnread) {
+    return firstUnread;
+  }
+
+  // 4. Fallback: Chapter 1 (lowest-numbered chapter)
+  return pool[0] ?? null;
+}
+
+/**
  * Toggles the bookmark flag on a chapter.
  */
 export async function setChapterBookmarked(

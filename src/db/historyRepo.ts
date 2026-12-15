@@ -1,11 +1,13 @@
+import type * as SQLite from 'expo-sqlite';
 import type { HistoryEntry } from '../types/manga';
 import { getDb, runInTransaction } from './client';
 import {
   extractChapterId,
   extractSourceMangaId,
-  makeHistoryKey,
   makeMangaKey,
 } from './keys';
+
+let deduplicateHistoryPromise: Promise<void> | null = null;
 
 interface HistoryRow {
   id: string;
@@ -64,6 +66,11 @@ function mapHistoryRow(row: HistoryRow): HistoryEntry {
 /**
  * Records or updates a reading history entry inside an atomic transaction.
  *
+ * DEDUPLICATION INVARIANT:
+ * Strictly maintains at most ONE `reading_history` row per `manga_id` (`mangaKey`).
+ * Any previous rows for the same manga (including legacy chapter-keyed rows) are
+ * deleted inside the same transaction before upserting the latest chapter row.
+ *
  * PRIVACY INVARIANT:
  * Always inspects `manga.is_private` unless `entry.isPrivate === true`. If the
  * manga is marked private in SQLite, the recorded history row is guaranteed to
@@ -76,8 +83,8 @@ export async function recordHistory(
   const mangaKey = makeMangaKey(entry.sourceId, entry.mangaId);
   const sourceMangaId = extractSourceMangaId(entry.sourceId, entry.mangaId);
   const rawChapterId = extractChapterId(mangaKey, entry.chapterId);
-  const historyId =
-    entry.id ?? makeHistoryKey(entry.sourceId, mangaKey, rawChapterId);
+  // Key strictly by mangaKey (1 entry per manga) unless caller explicitly provides an ID
+  const historyId = entry.id ?? mangaKey;
   const readAt = entry.readAt ?? Date.now();
 
   return runInTransaction(db, async (txn) => {
@@ -110,6 +117,12 @@ export async function recordHistory(
       );
     }
 
+    // Remove any previous reading_history rows for this manga (strictly 1 entry per manga)
+    await txn.runAsync(
+      'DELETE FROM reading_history WHERE manga_id = ? AND id != ?',
+      [mangaKey, historyId],
+    );
+
     await txn.runAsync(
       `INSERT INTO reading_history (
         id, manga_id, source_id, manga_title, manga_cover_url,
@@ -119,6 +132,7 @@ export async function recordHistory(
       ON CONFLICT(id) DO UPDATE SET
         manga_title = excluded.manga_title,
         manga_cover_url = excluded.manga_cover_url,
+        chapter_id = excluded.chapter_id,
         chapter_title = excluded.chapter_title,
         chapter_number = excluded.chapter_number,
         page_index = excluded.page_index,
@@ -168,13 +182,51 @@ export async function recordHistory(
 }
 
 /**
+ * Idempotently removes duplicate `reading_history` rows so each `manga_id`
+ * keeps only its single most recent row (highest `read_at`, tie-broken by `rowid`).
+ * Returns the number of duplicate rows deleted.
+ */
+export async function deduplicateHistory(
+  db?: SQLite.SQLiteDatabase,
+): Promise<number> {
+  const targetDb = db ?? (await getDb());
+  const result = await targetDb.runAsync(
+    `DELETE FROM reading_history
+     WHERE EXISTS (
+       SELECT 1
+       FROM reading_history AS newer
+       WHERE newer.manga_id = reading_history.manga_id
+         AND (
+           newer.read_at > reading_history.read_at
+           OR (
+             newer.read_at = reading_history.read_at
+             AND newer.rowid > reading_history.rowid
+           )
+         )
+     )`,
+  );
+  return result.changes;
+}
+
+/**
  * Fetches reading history strictly isolated by `isPrivate` (`0` = normal, `1` = Private Vault).
+ * Automatically runs `deduplicateHistory` once on first call to clean up any legacy duplicates.
  */
 export async function getHistory(
   isPrivate: boolean,
   limit = 100,
 ): Promise<HistoryEntry[]> {
   const db = await getDb();
+  if (!deduplicateHistoryPromise) {
+    deduplicateHistoryPromise = deduplicateHistory(db)
+      .then(() => undefined)
+      .catch((err) => {
+        deduplicateHistoryPromise = null;
+        throw err;
+      });
+  }
+  await deduplicateHistoryPromise;
+
   const rows = await db.getAllAsync<HistoryRow>(
     `SELECT * FROM reading_history
      WHERE is_private = ?

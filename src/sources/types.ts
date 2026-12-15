@@ -3,8 +3,12 @@ import type {
   MangaDetails,
   MangaListResult,
   PageImage,
+  SourceFilterConfig,
+  SourceFilterOption,
   SourceFilterOptions,
 } from '../types/manga';
+
+export type { SourceFilterConfig, SourceFilterOption };
 
 /**
  * Plugin contract implemented by every manga source scraper/API adapter.
@@ -32,6 +36,7 @@ export interface MangaSource {
     page?: number,
     filters?: SourceFilterOptions
   ): Promise<MangaListResult>;
+  getFilterConfig?: () => Promise<SourceFilterConfig>;
   getMangaDetails(mangaIdOrUrl: string): Promise<MangaDetails>;
   getChapters(mangaIdOrUrl: string): Promise<Chapter[]>;
   getPageList(chapterIdOrUrl: string): Promise<PageImage[]>;

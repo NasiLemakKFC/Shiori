@@ -10,6 +10,12 @@ export type { CategoryModalMode, CategoryModalProps } from './CategoryModal';
 export { AddToLibraryModal } from './AddToLibraryModal';
 export type { AddToLibraryModalProps } from './AddToLibraryModal';
 
+export { SourceFilterSheet, countActiveSourceFilters } from './SourceFilterSheet';
+export type { SourceFilterSheetProps } from './SourceFilterSheet';
+
+export { LibraryDisplaySheet } from './LibraryDisplaySheet';
+export type { LibraryDisplaySheetProps } from './LibraryDisplaySheet';
+
 export {
   AnimatedPanel,
   AnimatedPressable,

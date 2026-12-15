@@ -28,7 +28,7 @@ import {
   type GlobalSearchSourceResult,
   type MangaSource,
 } from '../../src/sources';
-import { useVaultStore } from '../../src/store';
+import { useBrowsePrefsStore, useVaultStore } from '../../src/store';
 import { colors, layout, radii, spacing, typography } from '../../src/theme/tokens';
 import type { SourceManga } from '../../src/types/manga';
 
@@ -89,8 +89,47 @@ export default function BrowseScreen() {
   const insets = useSafeAreaInsets();
   const isUnlocked = useVaultStore((s) => s.isUnlocked);
 
-  const sources = useMemo(() => getAllSources(), []);
+  const recentSearches = useBrowsePrefsStore((s) => s.recentSearches);
+  const pinnedSourceIds = useBrowsePrefsStore((s) => s.pinnedSourceIds);
+  const sourceOrder = useBrowsePrefsStore((s) => s.sourceOrder);
+  const hydrateBrowsePrefs = useBrowsePrefsStore((s) => s.hydrate);
+  const addRecentSearch = useBrowsePrefsStore((s) => s.addRecentSearch);
+  const removeRecentSearch = useBrowsePrefsStore((s) => s.removeRecentSearch);
+  const clearRecentSearches = useBrowsePrefsStore((s) => s.clearRecentSearches);
+  const togglePinSource = useBrowsePrefsStore((s) => s.togglePinSource);
+  const moveSource = useBrowsePrefsStore((s) => s.moveSource);
+
+  const allSources = useMemo(() => getAllSources(), []);
+  const sources = useMemo(() => {
+    const pinnedSet = new Set(pinnedSourceIds);
+    const orderMap = new Map<string, number>();
+    sourceOrder.forEach((id, idx) => orderMap.set(id, idx));
+
+    return [...allSources].sort((a, b) => {
+      const aPinned = pinnedSet.has(a.id) ? 0 : 1;
+      const bPinned = pinnedSet.has(b.id) ? 0 : 1;
+      if (aPinned !== bPinned) return aPinned - bPinned;
+
+      const aIdx = orderMap.get(a.id);
+      const bIdx = orderMap.get(b.id);
+      if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+      if (aIdx !== undefined) return -1;
+      if (bIdx !== undefined) return 1;
+      return allSources.indexOf(a) - allSources.indexOf(b);
+    });
+  }, [allSources, pinnedSourceIds, sourceOrder]);
+
+  const orderedSourceIds = useMemo(
+    () => sources.map((s) => s.id),
+    [sources],
+  );
+  const pinnedSet = useMemo(() => new Set(pinnedSourceIds), [pinnedSourceIds]);
+
   const accent = isUnlocked ? colors.vault : colors.accent;
+
+  useEffect(() => {
+    void hydrateBrowsePrefs();
+  }, [hydrateBrowsePrefs]);
 
   const [query, setQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
@@ -242,7 +281,13 @@ export default function BrowseScreen() {
             style={styles.searchInput}
             returnKeyType="search"
             autoCorrect={false}
-            onSubmitEditing={() => void runGlobalSearch(query)}
+            onSubmitEditing={() => {
+              const trimmed = query.trim();
+              if (trimmed.length > 0) {
+                void addRecentSearch(trimmed);
+              }
+              void runGlobalSearch(query);
+            }}
           />
           {searching ? (
             <ActivityIndicator size="small" color={accent} />
@@ -452,14 +497,78 @@ export default function BrowseScreen() {
               )}
             </View>
           ) : (
-            /* Installed Sources List */
+            /* Installed Sources List + Recent Searches */
             <View style={styles.sourcesSection}>
+              {recentSearches.length > 0 ? (
+                <View style={styles.recentSection}>
+                  <View style={styles.recentHeader}>
+                    <Text style={styles.sectionLabel}>RECENT SEARCHES</Text>
+                    <AnimatedPressable
+                      onPress={() => void clearRecentSearches()}
+                      pressScale={0.94}
+                      haptic="selection"
+                      hitSlop={layout.hitSlop}
+                    >
+                      <Text style={[styles.clearRecentText, { color: accent }]}>
+                        Clear
+                      </Text>
+                    </AnimatedPressable>
+                  </View>
+
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.recentChipsContent}
+                  >
+                    {recentSearches.map((term) => (
+                      <View key={term} style={styles.recentChip}>
+                        <AnimatedPressable
+                          onPress={() => {
+                            setQuery(term);
+                            void addRecentSearch(term);
+                            void runGlobalSearch(term);
+                          }}
+                          pressScale={0.95}
+                          haptic="selection"
+                          style={styles.recentChipTap}
+                        >
+                          <Ionicons
+                            name="time-outline"
+                            size={13}
+                            color={colors.textTertiary}
+                          />
+                          <Text style={styles.recentChipText} numberOfLines={1}>
+                            {term}
+                          </Text>
+                        </AnimatedPressable>
+                        <AnimatedPressable
+                          onPress={() => void removeRecentSearch(term)}
+                          pressScale={0.88}
+                          haptic="selection"
+                          hitSlop={layout.hitSlop}
+                          style={styles.recentChipRemove}
+                          accessibilityLabel={`Remove recent search ${term}`}
+                        >
+                          <Ionicons
+                            name="close"
+                            size={13}
+                            color={colors.textTertiary}
+                          />
+                        </AnimatedPressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : null}
+
               <Text style={styles.sectionLabel}>INSTALLED SOURCES</Text>
 
               <View style={styles.groupedCard}>
                 {sources.map((source, index) => {
                   const visual = getSourceVisual(source);
                   const isLast = index === sources.length - 1;
+                  const isFirst = index === 0;
+                  const isPinned = pinnedSet.has(source.id);
 
                   return (
                     <View key={source.id}>
@@ -499,30 +608,108 @@ export default function BrowseScreen() {
                           </Text>
                         </View>
 
-                        <AnimatedPressable
-                          onPress={(e) => {
-                            e.stopPropagation();
-                            handleOpenWebView(source);
-                          }}
-                          pressScale={0.93}
-                          haptic="light"
-                          hitSlop={layout.hitSlop}
-                          style={styles.webViewPill}
-                          accessibilityLabel={`Open ${source.name} in WebView`}
-                        >
-                          <Ionicons
-                            name="globe-outline"
-                            size={15}
-                            color={colors.textSecondary}
-                          />
-                          <Text style={styles.webViewPillText}>WebView</Text>
-                        </AnimatedPressable>
+                        <View style={styles.sourceControls}>
+                          <AnimatedPressable
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              void togglePinSource(source.id);
+                            }}
+                            pressScale={0.88}
+                            haptic="selection"
+                            hitSlop={layout.hitSlop}
+                            style={[
+                              styles.sourceIconBtn,
+                              isPinned && {
+                                backgroundColor: isUnlocked
+                                  ? colors.vaultMuted
+                                  : colors.accentMuted,
+                                borderColor: isUnlocked
+                                  ? colors.vaultBorder
+                                  : colors.accent,
+                              },
+                            ]}
+                            accessibilityLabel={
+                              isPinned
+                                ? `Unpin ${source.name}`
+                                : `Pin ${source.name}`
+                            }
+                          >
+                            <Ionicons
+                              name={isPinned ? 'pin' : 'pin-outline'}
+                              size={14}
+                              color={isPinned ? accent : colors.textTertiary}
+                            />
+                          </AnimatedPressable>
 
-                        <Ionicons
-                          name="chevron-forward"
-                          size={17}
-                          color={colors.textMuted}
-                        />
+                          <View style={styles.reorderStack}>
+                            <AnimatedPressable
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                void moveSource(
+                                  source.id,
+                                  'up',
+                                  orderedSourceIds,
+                                );
+                              }}
+                              disabled={isFirst}
+                              pressScale={0.88}
+                              haptic="selection"
+                              style={[
+                                styles.reorderBtn,
+                                isFirst && styles.reorderBtnDisabled,
+                              ]}
+                              accessibilityLabel={`Move ${source.name} up`}
+                            >
+                              <Ionicons
+                                name="chevron-up"
+                                size={13}
+                                color={colors.textTertiary}
+                              />
+                            </AnimatedPressable>
+                            <AnimatedPressable
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                void moveSource(
+                                  source.id,
+                                  'down',
+                                  orderedSourceIds,
+                                );
+                              }}
+                              disabled={isLast}
+                              pressScale={0.88}
+                              haptic="selection"
+                              style={[
+                                styles.reorderBtn,
+                                isLast && styles.reorderBtnDisabled,
+                              ]}
+                              accessibilityLabel={`Move ${source.name} down`}
+                            >
+                              <Ionicons
+                                name="chevron-down"
+                                size={13}
+                                color={colors.textTertiary}
+                              />
+                            </AnimatedPressable>
+                          </View>
+
+                          <AnimatedPressable
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              handleOpenWebView(source);
+                            }}
+                            pressScale={0.93}
+                            haptic="light"
+                            hitSlop={layout.hitSlop}
+                            style={styles.webViewIconBtn}
+                            accessibilityLabel={`Open ${source.name} in WebView`}
+                          >
+                            <Ionicons
+                              name="globe-outline"
+                              size={15}
+                              color={colors.textSecondary}
+                            />
+                          </AnimatedPressable>
+                        </View>
                       </AnimatedPressable>
 
                       {!isLast ? <View style={styles.rowSeparator} /> : null}
@@ -619,6 +806,98 @@ const styles = StyleSheet.create({
   sourcesSection: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.xs,
+  },
+  recentSection: {
+    marginBottom: spacing.lg,
+  },
+  recentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  clearRecentText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  recentChipsContent: {
+    gap: spacing.sm,
+    paddingRight: spacing.xs,
+  },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    paddingLeft: spacing.sm + 2,
+    paddingRight: spacing.xs + 2,
+    height: 32,
+    maxWidth: 190,
+  },
+  recentChipTap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingRight: spacing.xs,
+    flexShrink: 1,
+  },
+  recentChipText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: colors.textPrimary,
+    flexShrink: 1,
+  },
+  recentChipRemove: {
+    width: 20,
+    height: 20,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sourceControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  sourceIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderStack: {
+    gap: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderBtn: {
+    width: 22,
+    height: 15,
+    borderRadius: radii.xs,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderBtnDisabled: {
+    opacity: 0.3,
+  },
+  webViewIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sectionLabel: {
     ...typography.caption2,

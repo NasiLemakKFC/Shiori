@@ -16,9 +16,45 @@ import {
   upsertManga,
   type UpsertMangaInput,
 } from '../db/mangaRepo';
+import { getSetting, setSetting } from '../db/settingsRepo';
 import type { Category, LibraryManga, ReadingMode } from '../types/manga';
 import { useHistoryStore } from './useHistoryStore';
 import { onVaultLock, useVaultStore } from './useVaultStore';
+
+const SETTING_LIBRARY_DISPLAY_KEY = 'library.displaySettings';
+
+export type LibraryGridColumns = 2 | 3 | 4;
+export type LibraryDisplayMode = 'grid' | 'list';
+export type LibrarySortBy =
+  | 'alphabetical'
+  | 'lastRead'
+  | 'dateAdded'
+  | 'unreadCount';
+export type LibraryFilterStatus = 'all' | 'ongoing' | 'completed';
+
+export interface LibraryDisplaySettings {
+  gridColumns: LibraryGridColumns;
+  displayMode: LibraryDisplayMode;
+  sortBy: LibrarySortBy;
+  sortAsc: boolean;
+  filterUnreadOnly: boolean;
+  filterStatus: LibraryFilterStatus;
+  filterSourceId: string | null;
+  showSourceBadge: boolean;
+  showQuickResume: boolean;
+}
+
+export const DEFAULT_LIBRARY_DISPLAY_SETTINGS: LibraryDisplaySettings = {
+  gridColumns: 3,
+  displayMode: 'grid',
+  sortBy: 'lastRead',
+  sortAsc: false,
+  filterUnreadOnly: false,
+  filterStatus: 'all',
+  filterSourceId: null,
+  showSourceBadge: true,
+  showQuickResume: true,
+};
 
 export interface LibraryStoreState {
   normalManga: LibraryManga[];
@@ -27,11 +63,18 @@ export interface LibraryStoreState {
   privateCategories: Category[];
   activeCategoryId: string | null;
   privateActiveCategoryId: string | null;
+  displaySettings: LibraryDisplaySettings;
+  isDisplaySettingsHydrated: boolean;
   loading: boolean;
   error: string | null;
 
   setActiveCategory: (categoryId: string | null, isPrivate?: boolean) => void;
   loadLibrary: (isPrivate: boolean) => Promise<void>;
+  hydrateDisplaySettings: () => Promise<void>;
+  updateDisplaySettings: (
+    partial: Partial<LibraryDisplaySettings>,
+  ) => Promise<void>;
+  resetLibraryFilters: () => Promise<void>;
   toggleFavorite: (
     manga: UpsertMangaInput,
     isPrivate?: boolean,
@@ -64,6 +107,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   privateCategories: [],
   activeCategoryId: null,
   privateActiveCategoryId: null,
+  displaySettings: { ...DEFAULT_LIBRARY_DISPLAY_SETTINGS },
+  isDisplaySettingsHydrated: false,
   loading: false,
   error: null,
 
@@ -73,6 +118,40 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     } else {
       set({ activeCategoryId: categoryId });
     }
+  },
+
+  hydrateDisplaySettings: async () => {
+    const saved = await getSetting<Partial<LibraryDisplaySettings>>(
+      SETTING_LIBRARY_DISPLAY_KEY,
+      {},
+    );
+    set({
+      displaySettings: {
+        ...DEFAULT_LIBRARY_DISPLAY_SETTINGS,
+        ...saved,
+      },
+      isDisplaySettingsHydrated: true,
+    });
+  },
+
+  updateDisplaySettings: async (partial) => {
+    const next: LibraryDisplaySettings = {
+      ...get().displaySettings,
+      ...partial,
+    };
+    set({ displaySettings: next });
+    await setSetting(SETTING_LIBRARY_DISPLAY_KEY, next);
+  },
+
+  resetLibraryFilters: async () => {
+    const next: LibraryDisplaySettings = {
+      ...get().displaySettings,
+      filterUnreadOnly: false,
+      filterStatus: 'all',
+      filterSourceId: null,
+    };
+    set({ displaySettings: next });
+    await setSetting(SETTING_LIBRARY_DISPLAY_KEY, next);
   },
 
   loadLibrary: async (isPrivate) => {

@@ -4,10 +4,12 @@ import {
   Alert,
   FlatList,
   type ListRenderItemInfo,
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -17,6 +19,14 @@ import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  GestureDetector,
+  GestureHandlerRootView,
+  useExclusiveGestures,
+  usePinchGesture,
+  useSimultaneousGestures,
+  useTapGesture,
+} from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
   type SharedValue,
@@ -26,11 +36,13 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import {
   AddToLibraryModal,
   AnimatedPressable,
   AnimatedSegmentedControl,
+  AnimatedSheet,
   LAYOUT_SPRING,
   SPRING_GENTLE,
   TIMING_FAST,
@@ -42,7 +54,9 @@ import {
   getMangaCategoryIds,
   makeMangaKey,
   markChapterRead,
+  markPreviousChaptersRead,
   saveCookies,
+  setChapterBookmarked,
   setInLibrary,
   upsertChapters,
   upsertManga,
@@ -180,17 +194,162 @@ function ChapterDivider() {
   return <View style={styles.chapterDivider} />;
 }
 
+interface FullScreenCoverModalProps {
+  visible: boolean;
+  uri: string;
+  headers: Record<string, string>;
+  title: string;
+  onClose: () => void;
+}
+
+const FullScreenCoverModal = React.memo<FullScreenCoverModalProps>(
+  ({ visible, uri, headers, title, onClose }) => {
+    const insets = useSafeAreaInsets();
+    const { width, height } = useWindowDimensions();
+
+    const scale = useSharedValue(1);
+    const savedScale = useSharedValue(1);
+
+    useEffect(() => {
+      if (visible) {
+        scale.value = 1;
+        savedScale.value = 1;
+      }
+    }, [visible, scale, savedScale]);
+
+    const pinchGesture = usePinchGesture({
+      onBegin: () => {
+        'worklet';
+        savedScale.value = scale.value;
+      },
+      onUpdate: (event) => {
+        'worklet';
+        const nextScale = Math.max(1, Math.min(4, savedScale.value * event.scale));
+        scale.value = nextScale;
+      },
+      onDeactivate: () => {
+        'worklet';
+        if (scale.value <= 1.05) {
+          scale.value = withSpring(1, { damping: 20, stiffness: 260 });
+          savedScale.value = 1;
+        } else {
+          savedScale.value = scale.value;
+        }
+      },
+    });
+
+    const doubleTapGesture = useTapGesture({
+      numberOfTaps: 2,
+      maxDelay: 240,
+      maxDistance: 24,
+      onDeactivate: (event) => {
+        'worklet';
+        if (event.canceled) {
+          return;
+        }
+        if (scale.value > 1.05) {
+          scale.value = withSpring(1, { damping: 20, stiffness: 260 });
+          savedScale.value = 1;
+        } else {
+          scale.value = withSpring(2.25, { damping: 20, stiffness: 260 });
+          savedScale.value = 2.25;
+        }
+      },
+    });
+
+    const singleTapGesture = useTapGesture({
+      numberOfTaps: 1,
+      maxDistance: 20,
+      onDeactivate: (event) => {
+        'worklet';
+        if (event.canceled) {
+          return;
+        }
+        if (scale.value <= 1.05) {
+          scheduleOnRN(onClose);
+        }
+      },
+    });
+
+    const tapGestures = useExclusiveGestures(doubleTapGesture, singleTapGesture);
+    const composedGesture = useSimultaneousGestures(pinchGesture, tapGestures);
+
+    const imageAnimatedStyle = useAnimatedStyle(() => ({
+      transform: [{ scale: scale.value }],
+    }));
+
+    return (
+      <Modal
+        visible={visible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={onClose}
+      >
+        <GestureHandlerRootView style={styles.coverModalRoot}>
+          <GestureDetector gesture={composedGesture}>
+            <View style={styles.coverModalCanvas}>
+              <Animated.View
+                style={[
+                  styles.coverModalImageWrap,
+                  { width, height: height * 0.82 },
+                  imageAnimatedStyle,
+                ]}
+              >
+                {uri ? (
+                  <Image
+                    source={{ uri, headers }}
+                    style={styles.coverModalImage}
+                    contentFit="contain"
+                    cachePolicy="memory-disk"
+                  />
+                ) : null}
+              </Animated.View>
+            </View>
+          </GestureDetector>
+
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.coverModalHeader,
+              { paddingTop: insets.top + spacing.sm },
+            ]}
+          >
+            <Text style={styles.coverModalTitle} numberOfLines={1}>
+              {title}
+            </Text>
+            <AnimatedPressable
+              onPress={onClose}
+              hitSlop={layout.hitSlop}
+              pressScale={0.9}
+              haptic="selection"
+              style={styles.coverModalCloseBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Close cover viewer"
+            >
+              <Ionicons name="close" size={22} color={colors.textPrimary} />
+            </AnimatedPressable>
+          </View>
+        </GestureHandlerRootView>
+      </Modal>
+    );
+  },
+);
+
+FullScreenCoverModal.displayName = 'FullScreenCoverModal';
+
 interface ChapterRowProps {
   chapter: Chapter;
   transitionProgress: SharedValue<number>;
   onPress: (chapter: Chapter) => void;
-  onLongPress: (chapter: Chapter) => void;
+  onOpenActions: (chapter: Chapter) => void;
 }
 
 const ChapterRow = React.memo<ChapterRowProps>(
-  ({ chapter, transitionProgress, onPress, onLongPress }) => {
+  ({ chapter, transitionProgress, onPress, onOpenActions }) => {
     const isRead = Boolean(chapter.isRead);
     const isLocked = Boolean(chapter.isLocked);
+    const isBookmarked = Boolean(chapter.isBookmarked);
     const lastPage = chapter.lastPageRead ?? 0;
     const totalPages = chapter.totalPages ?? 0;
     const showProgress = !isRead && !isLocked && lastPage > 0;
@@ -205,79 +364,99 @@ const ChapterRow = React.memo<ChapterRowProps>(
 
     return (
       <Animated.View style={rowTransitionStyle}>
-        <AnimatedPressable
-          onPress={() => onPress(chapter)}
-          onLongPress={() => onLongPress(chapter)}
-          delayLongPress={320}
-          pressScale={0.985}
-          pressOpacity={0.85}
-          haptic={isLocked ? 'none' : 'selection'}
-          longPressHaptic={isLocked ? 'none' : 'light'}
-          style={styles.chapterRow}
-          accessibilityRole="button"
-          accessibilityLabel={chapter.title}
-        >
-          <View style={styles.chapterMain}>
-            <View style={styles.chapterTitleLine}>
-              {isLocked ? (
-                <Ionicons
-                  name="lock-closed"
-                  size={14}
-                  color={colors.warning}
-                  style={styles.chapterInlineIcon}
-                />
-              ) : isRead ? (
-                <Ionicons
-                  name="checkmark-circle"
-                  size={15}
-                  color={colors.textMuted}
-                  style={styles.chapterInlineIcon}
-                />
-              ) : null}
+        <View style={styles.chapterRowContainer}>
+          <AnimatedPressable
+            onPress={() => onPress(chapter)}
+            onLongPress={() => onOpenActions(chapter)}
+            delayLongPress={320}
+            pressScale={0.985}
+            pressOpacity={0.85}
+            haptic={isLocked ? 'none' : 'selection'}
+            longPressHaptic="light"
+            style={styles.chapterRow}
+            accessibilityRole="button"
+            accessibilityLabel={chapter.title}
+          >
+            <View style={styles.chapterMain}>
+              <View style={styles.chapterTitleLine}>
+                {isBookmarked ? (
+                  <Ionicons
+                    name="bookmark"
+                    size={13}
+                    color={colors.accent}
+                    style={styles.chapterInlineIcon}
+                  />
+                ) : null}
+                {isLocked ? (
+                  <Ionicons
+                    name="lock-closed"
+                    size={14}
+                    color={colors.warning}
+                    style={styles.chapterInlineIcon}
+                  />
+                ) : isRead ? (
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={15}
+                    color={colors.textMuted}
+                    style={styles.chapterInlineIcon}
+                  />
+                ) : null}
 
-              <Text
-                style={[
-                  styles.chapterTitle,
-                  (isRead || isLocked) && styles.chapterTitleDimmed,
-                ]}
-                numberOfLines={1}
-              >
-                {chapter.title || `Chapter ${chapter.chapterNumber}`}
-              </Text>
-            </View>
+                <Text
+                  style={[
+                    styles.chapterTitle,
+                    (isRead || isLocked) && styles.chapterTitleDimmed,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {chapter.title || `Chapter ${chapter.chapterNumber}`}
+                </Text>
+              </View>
 
-            <View style={styles.chapterMetaLine}>
-              {dateLabel ? (
-                <Text style={styles.chapterMetaText} numberOfLines={1}>
-                  {dateLabel}
-                </Text>
-              ) : null}
-              {chapter.scanlator ? (
-                <Text style={styles.chapterMetaText} numberOfLines={1}>
-                  {dateLabel ? ` · ${chapter.scanlator}` : chapter.scanlator}
-                </Text>
-              ) : null}
-              {isLocked ? (
-                <View style={styles.lockedPill}>
-                  <Text style={styles.lockedPillText}>Locked</Text>
-                </View>
-              ) : showProgress ? (
-                <View style={styles.progressPill}>
-                  <Text style={styles.progressPillText}>
-                    Page {lastPage + 1}
-                    {totalPages > 0 ? ` / ${totalPages}` : ''}
+              <View style={styles.chapterMetaLine}>
+                {dateLabel ? (
+                  <Text style={styles.chapterMetaText} numberOfLines={1}>
+                    {dateLabel}
                   </Text>
-                </View>
-              ) : null}
+                ) : null}
+                {chapter.scanlator ? (
+                  <Text style={styles.chapterMetaText} numberOfLines={1}>
+                    {dateLabel ? ` · ${chapter.scanlator}` : chapter.scanlator}
+                  </Text>
+                ) : null}
+                {isLocked ? (
+                  <View style={styles.lockedPill}>
+                    <Text style={styles.lockedPillText}>Locked</Text>
+                  </View>
+                ) : showProgress ? (
+                  <View style={styles.progressPill}>
+                    <Text style={styles.progressPillText}>
+                      Page {lastPage + 1}
+                      {totalPages > 0 ? ` / ${totalPages}` : ''}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             </View>
-          </View>
+          </AnimatedPressable>
 
-          <Ionicons
-            name={isLocked ? 'lock-closed-outline' : 'chevron-forward'}
-            size={16}
-            color={isLocked ? colors.warning : colors.textMuted}
-          />
-        </AnimatedPressable>
+          <AnimatedPressable
+            onPress={() => onOpenActions(chapter)}
+            hitSlop={layout.hitSlop}
+            pressScale={0.88}
+            haptic="selection"
+            style={styles.chapterMoreButton}
+            accessibilityRole="button"
+            accessibilityLabel={`Actions for ${chapter.title || `Chapter ${chapter.chapterNumber}`}`}
+          >
+            <Ionicons
+              name="ellipsis-vertical"
+              size={16}
+              color={colors.textTertiary}
+            />
+          </AnimatedPressable>
+        </View>
       </Animated.View>
     );
   },
@@ -337,7 +516,15 @@ export default function MangaDetailScreen() {
   const [descExpanded, setDescExpanded] = useState(false);
   const [sortOrder, setSortOrder] = useState<ChapterSortOrder>('desc');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [hideLocked, setHideLocked] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [coverModalVisible, setCoverModalVisible] = useState(false);
+  const [actionSheetVisible, setActionSheetVisible] = useState(false);
+  const [actionSheetChapter, setActionSheetChapter] = useState<Chapter | null>(
+    null,
+  );
 
   const [libraryModalVisible, setLibraryModalVisible] = useState(false);
   const [libraryModalInitialPrivate, setLibraryModalInitialPrivate] =
@@ -384,7 +571,14 @@ export default function MangaDetailScreen() {
     chapterTransition.value = reducedMotion
       ? withTiming(1, TIMING_FAST)
       : withSpring(1, SPRING_GENTLE);
-  }, [sortOrder, unreadOnly, reducedMotion, chapterTransition]);
+  }, [
+    sortOrder,
+    unreadOnly,
+    bookmarkedOnly,
+    hideLocked,
+    reducedMotion,
+    chapterTransition,
+  ]);
 
   const loadLocalSnapshot = useCallback(async () => {
     if (!sourceId || !mangaId || !mangaKey) return;
@@ -777,16 +971,21 @@ export default function MangaDetailScreen() {
   );
 
   // Sort & filter chapters
+  const hasActiveFilters = unreadOnly || bookmarkedOnly || hideLocked;
+
   const visibleChapters = useMemo(() => {
-    const filtered = unreadOnly
-      ? chapters.filter((ch) => !ch.isRead)
-      : chapters;
+    const filtered = chapters.filter((ch) => {
+      if (unreadOnly && ch.isRead) return false;
+      if (bookmarkedOnly && !ch.isBookmarked) return false;
+      if (hideLocked && ch.isLocked) return false;
+      return true;
+    });
     return [...filtered].sort((a, b) =>
       sortOrder === 'desc'
         ? b.chapterNumber - a.chapterNumber
         : a.chapterNumber - b.chapterNumber,
     );
-  }, [chapters, unreadOnly, sortOrder]);
+  }, [chapters, unreadOnly, bookmarkedOnly, hideLocked, sortOrder]);
 
   // Compute primary Start / Continue CTA target
   const primaryChapterTarget = useMemo(() => {
@@ -871,16 +1070,60 @@ export default function MangaDetailScreen() {
     [sourceId, mangaId],
   );
 
+  const handleOpenChapterActions = useCallback((chapter: Chapter) => {
+    setActionSheetChapter(chapter);
+    setActionSheetVisible(true);
+  }, []);
+
+  const handleCloseChapterActions = useCallback(() => {
+    setActionSheetVisible(false);
+  }, []);
+
   const handleToggleChapterRead = useCallback(
     async (chapter: Chapter) => {
-      if (chapter.isLocked) return;
+      if (!sourceId || !mangaId) return;
       const nextRead = !chapter.isRead;
+      setActionSheetVisible(false);
       setChapters((prev) =>
         prev.map((ch) =>
           ch.id === chapter.id ? { ...ch, isRead: nextRead } : ch,
         ),
       );
       await markChapterRead(sourceId, mangaId, chapter.id, nextRead);
+      await loadLocalSnapshot();
+      void Haptics.selectionAsync();
+    },
+    [sourceId, mangaId, loadLocalSnapshot],
+  );
+
+  const handleMarkPreviousChaptersRead = useCallback(
+    async (chapter: Chapter) => {
+      if (!sourceId || !mangaId) return;
+      setActionSheetVisible(false);
+      await markPreviousChaptersRead(
+        sourceId,
+        mangaId,
+        chapter.chapterNumber,
+        true,
+      );
+      await loadLocalSnapshot();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    },
+    [sourceId, mangaId, loadLocalSnapshot],
+  );
+
+  const handleToggleChapterBookmark = useCallback(
+    async (chapter: Chapter) => {
+      if (!sourceId || !mangaId) return;
+      const nextBookmarked = !chapter.isBookmarked;
+      setActionSheetVisible(false);
+      setChapters((prev) =>
+        prev.map((ch) =>
+          ch.id === chapter.id ? { ...ch, isBookmarked: nextBookmarked } : ch,
+        ),
+      );
+      await setChapterBookmarked(sourceId, mangaId, chapter.id, nextBookmarked);
+      void Haptics.selectionAsync();
     },
     [sourceId, mangaId],
   );
@@ -893,10 +1136,10 @@ export default function MangaDetailScreen() {
         chapter={item}
         transitionProgress={chapterTransition}
         onPress={(ch) => openChapterInReader(ch)}
-        onLongPress={(ch) => void handleToggleChapterRead(ch)}
+        onOpenActions={handleOpenChapterActions}
       />
     ),
-    [chapterTransition, openChapterInReader, handleToggleChapterRead],
+    [chapterTransition, openChapterInReader, handleOpenChapterActions],
   );
 
   // Privacy guard: never render private series content while Private Vault is locked
@@ -1007,7 +1250,19 @@ export default function MangaDetailScreen() {
 
         {/* Poster + Meta */}
         <View style={styles.heroBody}>
-          <View style={styles.posterWrap}>
+          <AnimatedPressable
+            onPress={() => {
+              if (displayCover) {
+                setCoverModalVisible(true);
+              }
+            }}
+            disabled={!displayCover}
+            pressScale={0.96}
+            haptic="selection"
+            style={styles.posterWrap}
+            accessibilityRole="button"
+            accessibilityLabel="View full-screen cover"
+          >
             {displayCover ? (
               <Image
                 source={{ uri: displayCover, headers: imageHeaders }}
@@ -1025,7 +1280,7 @@ export default function MangaDetailScreen() {
                 />
               </View>
             )}
-          </View>
+          </AnimatedPressable>
 
           <View style={styles.metaColumn}>
             <Text style={styles.mangaTitle} numberOfLines={3}>
@@ -1337,10 +1592,21 @@ export default function MangaDetailScreen() {
       <Animated.View layout={LAYOUT_SPRING} style={styles.chaptersToolbar}>
         <View style={styles.chaptersToolbarTop}>
           <Text style={styles.chaptersCount}>
-            {chapters.length}{' '}
-            {chapters.length === 1 ? 'Chapter' : 'Chapters'}
+            {hasActiveFilters
+              ? `${visibleChapters.length} of ${chapters.length} ${
+                  chapters.length === 1 ? 'Chapter' : 'Chapters'
+                }`
+              : `${chapters.length} ${
+                  chapters.length === 1 ? 'Chapter' : 'Chapters'
+                }`}
           </Text>
+        </View>
 
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterChipsRow}
+        >
           <AnimatedPressable
             onPress={() => setUnreadOnly((v) => !v)}
             pressScale={0.94}
@@ -1367,7 +1633,61 @@ export default function MangaDetailScreen() {
               Unread
             </Text>
           </AnimatedPressable>
-        </View>
+
+          <AnimatedPressable
+            onPress={() => setBookmarkedOnly((v) => !v)}
+            pressScale={0.94}
+            haptic="selection"
+            style={[
+              styles.toolbarPill,
+              bookmarkedOnly && styles.toolbarPillActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: bookmarkedOnly }}
+            accessibilityLabel="Filter bookmarked chapters"
+          >
+            <Ionicons
+              name={bookmarkedOnly ? 'bookmark' : 'bookmark-outline'}
+              size={13}
+              color={bookmarkedOnly ? colors.accent : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.toolbarPillText,
+                bookmarkedOnly && styles.toolbarPillTextActive,
+              ]}
+            >
+              Bookmarked
+            </Text>
+          </AnimatedPressable>
+
+          <AnimatedPressable
+            onPress={() => setHideLocked((v) => !v)}
+            pressScale={0.94}
+            haptic="selection"
+            style={[
+              styles.toolbarPill,
+              hideLocked && styles.toolbarPillActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: hideLocked }}
+            accessibilityLabel="Hide locked chapters"
+          >
+            <Ionicons
+              name={hideLocked ? 'lock-open-outline' : 'lock-closed-outline'}
+              size={13}
+              color={hideLocked ? colors.accent : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.toolbarPillText,
+                hideLocked && styles.toolbarPillTextActive,
+              ]}
+            >
+              Hide Locked
+            </Text>
+          </AnimatedPressable>
+        </ScrollView>
 
         <AnimatedSegmentedControl<ChapterSortOrder>
           options={CHAPTER_SORT_OPTIONS}
@@ -1405,8 +1725,8 @@ export default function MangaDetailScreen() {
           ) : (
             <View style={styles.chaptersEmpty}>
               <Text style={styles.chaptersEmptyText}>
-                {unreadOnly
-                  ? 'All chapters read'
+                {hasActiveFilters
+                  ? 'No chapters match active filters.'
                   : 'No chapters available yet.'}
               </Text>
             </View>
@@ -1420,6 +1740,156 @@ export default function MangaDetailScreen() {
           />
         }
       />
+
+      {/* Full-Screen Pinch-to-Zoom Cover Viewer */}
+      <FullScreenCoverModal
+        visible={coverModalVisible}
+        uri={displayCover}
+        headers={imageHeaders}
+        title={displayTitle}
+        onClose={() => setCoverModalVisible(false)}
+      />
+
+      {/* Chapter Action Sheet (Long-Press / 3-dot Menu) */}
+      <AnimatedSheet
+        visible={actionSheetVisible}
+        onClose={handleCloseChapterActions}
+        accentBorderColor={isPrivate ? colors.vaultBorder : undefined}
+      >
+        {actionSheetChapter ? (
+          <View style={styles.chapterSheetContent}>
+            <View style={styles.chapterSheetHeader}>
+              <Text style={styles.chapterSheetTitle} numberOfLines={2}>
+                {actionSheetChapter.title ||
+                  `Chapter ${actionSheetChapter.chapterNumber}`}
+              </Text>
+              <Text style={styles.chapterSheetSubtitle} numberOfLines={1}>
+                Chapter {actionSheetChapter.chapterNumber}
+                {formatChapterDate(actionSheetChapter)
+                  ? ` · ${formatChapterDate(actionSheetChapter)}`
+                  : ''}
+                {actionSheetChapter.scanlator
+                  ? ` · ${actionSheetChapter.scanlator}`
+                  : ''}
+              </Text>
+            </View>
+
+            <View style={styles.chapterSheetActions}>
+              <AnimatedPressable
+                onPress={() => void handleToggleChapterRead(actionSheetChapter)}
+                pressScale={0.985}
+                haptic="selection"
+                style={styles.chapterSheetActionRow}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  actionSheetChapter.isRead
+                    ? 'Mark chapter as unread'
+                    : 'Mark chapter as read'
+                }
+              >
+                <View style={styles.chapterSheetIconWrap}>
+                  <Ionicons
+                    name={
+                      actionSheetChapter.isRead
+                        ? 'eye-off-outline'
+                        : 'checkmark-circle-outline'
+                    }
+                    size={20}
+                    color={accentTint}
+                  />
+                </View>
+                <View style={styles.chapterSheetActionTextWrap}>
+                  <Text style={styles.chapterSheetActionTitle}>
+                    {actionSheetChapter.isRead
+                      ? 'Mark as Unread'
+                      : 'Mark as Read'}
+                  </Text>
+                  <Text style={styles.chapterSheetActionDesc}>
+                    {actionSheetChapter.isRead
+                      ? 'Reset read status for this chapter'
+                      : 'Mark this chapter completed'}
+                  </Text>
+                </View>
+              </AnimatedPressable>
+
+              <View style={styles.chapterSheetDivider} />
+
+              <AnimatedPressable
+                onPress={() =>
+                  void handleMarkPreviousChaptersRead(actionSheetChapter)
+                }
+                pressScale={0.985}
+                haptic="light"
+                style={styles.chapterSheetActionRow}
+                accessibilityRole="button"
+                accessibilityLabel="Mark all previous chapters read"
+              >
+                <View style={styles.chapterSheetIconWrap}>
+                  <Ionicons
+                    name="checkmark-done-outline"
+                    size={20}
+                    color={colors.success}
+                  />
+                </View>
+                <View style={styles.chapterSheetActionTextWrap}>
+                  <Text style={styles.chapterSheetActionTitle}>
+                    Mark All Previous Chapters Read
+                  </Text>
+                  <Text style={styles.chapterSheetActionDesc}>
+                    Mark every chapter before Ch.{' '}
+                    {actionSheetChapter.chapterNumber} as read
+                  </Text>
+                </View>
+              </AnimatedPressable>
+
+              <View style={styles.chapterSheetDivider} />
+
+              <AnimatedPressable
+                onPress={() =>
+                  void handleToggleChapterBookmark(actionSheetChapter)
+                }
+                pressScale={0.985}
+                haptic="selection"
+                style={styles.chapterSheetActionRow}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  actionSheetChapter.isBookmarked
+                    ? 'Remove chapter bookmark'
+                    : 'Bookmark chapter'
+                }
+              >
+                <View style={styles.chapterSheetIconWrap}>
+                  <Ionicons
+                    name={
+                      actionSheetChapter.isBookmarked
+                        ? 'bookmark'
+                        : 'bookmark-outline'
+                    }
+                    size={20}
+                    color={
+                      actionSheetChapter.isBookmarked
+                        ? colors.accent
+                        : colors.textSecondary
+                    }
+                  />
+                </View>
+                <View style={styles.chapterSheetActionTextWrap}>
+                  <Text style={styles.chapterSheetActionTitle}>
+                    {actionSheetChapter.isBookmarked
+                      ? 'Remove Bookmark'
+                      : 'Bookmark Chapter'}
+                  </Text>
+                  <Text style={styles.chapterSheetActionDesc}>
+                    {actionSheetChapter.isBookmarked
+                      ? 'Remove this chapter from bookmarked filter'
+                      : 'Pin this chapter for quick filtering'}
+                  </Text>
+                </View>
+              </AnimatedPressable>
+            </View>
+          </View>
+        ) : null}
+      </AnimatedSheet>
 
       {/* Mandatory Add to Library / Manage Categories Sheet */}
       <AddToLibraryModal
@@ -1770,6 +2240,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textPrimary,
   },
+  filterChipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+  },
   toolbarPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1793,13 +2268,27 @@ const styles = StyleSheet.create({
   toolbarPillTextActive: {
     color: colors.accent,
   },
+  chapterRowContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: spacing.sm,
+  },
   chapterRow: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
+    paddingLeft: spacing.lg,
+    paddingRight: spacing.xs,
     paddingVertical: 13,
     gap: spacing.md,
+  },
+  chapterMoreButton: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   chapterMain: {
     flex: 1,
@@ -1931,5 +2420,108 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: colors.textPrimary,
+  },
+  coverModalRoot: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.96)',
+  },
+  coverModalCanvas: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverModalImageWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverModalImage: {
+    width: '100%',
+    height: '100%',
+  },
+  coverModalHeader: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    gap: spacing.md,
+  },
+  coverModalTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  coverModalCloseBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(28, 28, 34, 0.85)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chapterSheetContent: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.md,
+    gap: spacing.md,
+  },
+  chapterSheetHeader: {
+    gap: 4,
+    paddingBottom: spacing.xs,
+  },
+  chapterSheetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  chapterSheetSubtitle: {
+    fontSize: 12,
+    color: colors.textTertiary,
+  },
+  chapterSheetActions: {
+    backgroundColor: colors.card,
+    borderRadius: radii.md,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  chapterSheetActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 13,
+    gap: spacing.md,
+  },
+  chapterSheetIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm + 2,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chapterSheetActionTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  chapterSheetActionTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  chapterSheetActionDesc: {
+    fontSize: 12,
+    color: colors.textTertiary,
+  },
+  chapterSheetDivider: {
+    height: layout.hairline,
+    backgroundColor: colors.borderSubtle,
+    marginLeft: 62,
   },
 });
