@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
-  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -13,7 +12,12 @@ import { Image } from 'expo-image';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CategoryModal } from '../../src/components';
+import {
+  AnimatedPressable,
+  AnimatedSegmentedControl,
+  CategoryModal,
+  type SegmentedOption,
+} from '../../src/components';
 import {
   clearCookies,
   getAllCookies,
@@ -27,26 +31,66 @@ import type { ReadingMode } from '../../src/types/manga';
 
 const AUTO_NEXT_SETTING_KEY = 'reader.autoNextChapter';
 
-const TIMEOUT_OPTIONS = [
-  { label: 'Immediate', seconds: 0 },
-  { label: '1m', seconds: 60 },
-  { label: '5m', seconds: 300 },
-] as const;
+type TimeoutValue = '0' | '60' | '300';
+type PreloadValue = '3' | '4' | '5';
 
-const PRELOAD_OPTIONS = [3, 4, 5] as const;
+const TIMEOUT_OPTIONS: readonly SegmentedOption<TimeoutValue>[] = [
+  { value: '0', label: 'Immediate' },
+  { value: '60', label: '1 min' },
+  { value: '300', label: '5 min' },
+];
+
+const READING_MODE_OPTIONS: readonly SegmentedOption<ReadingMode>[] = [
+  {
+    value: 'webtoon',
+    label: 'Webtoon',
+    icon: 'swap-vertical-outline',
+    activeIcon: 'swap-vertical',
+  },
+  {
+    value: 'manga_rtl',
+    label: 'Manga RTL',
+    icon: 'book-outline',
+    activeIcon: 'book',
+  },
+];
+
+const PRELOAD_OPTIONS: readonly SegmentedOption<PreloadValue>[] = [
+  { value: '3', label: '3' },
+  { value: '4', label: '4' },
+  { value: '5', label: '5' },
+];
+
+function normalizeTimeoutValue(seconds: number): TimeoutValue {
+  if (seconds === 60) return '60';
+  if (seconds === 300) return '300';
+  return '0';
+}
+
+function normalizePreloadValue(count: number): PreloadValue {
+  if (count === 4) return '4';
+  if (count === 5) return '5';
+  return '3';
+}
 
 export default function MoreScreen() {
   const insets = useSafeAreaInsets();
 
   const isUnlocked = useVaultStore((s) => s.isUnlocked);
+  const hasActiveSession = useVaultStore((s) => s.hasActiveSession);
   const isPinConfigured = useVaultStore((s) => s.isPinConfigured);
   const biometricsAvailable = useVaultStore((s) => s.biometricsAvailable);
   const biometricsEnabled = useVaultStore((s) => s.biometricsEnabled);
   const biometricType = useVaultStore((s) => s.biometricType);
+  const isExpoGoFaceIdRestricted = useVaultStore(
+    (s) => s.isExpoGoFaceIdRestricted,
+  );
   const autoLockTimeoutSeconds = useVaultStore((s) => s.autoLockTimeoutSeconds);
   const hidePrivateInRecents = useVaultStore((s) => s.hidePrivateInRecents);
   const openAuthModal = useVaultStore((s) => s.openAuthModal);
-  const setBiometricsEnabled = useVaultStore((s) => s.setBiometricsEnabled);
+  const testAndSetBiometricsEnabled = useVaultStore(
+    (s) => s.testAndSetBiometricsEnabled,
+  );
   const setAutoLockTimeoutSeconds = useVaultStore(
     (s) => s.setAutoLockTimeoutSeconds,
   );
@@ -61,6 +105,7 @@ export default function MoreScreen() {
   const [autoNextChapter, setAutoNextChapter] = useState(true);
   const [savedCookieCount, setSavedCookieCount] = useState<number>(0);
   const [categoryModalVisible, setCategoryModalVisible] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
 
   const accent = isUnlocked ? colors.vault : colors.accent;
 
@@ -80,23 +125,61 @@ export default function MoreScreen() {
   );
 
   const biometricLabel =
-    biometricType === 'faceid'
+    biometricType === 'faceid' || isExpoGoFaceIdRestricted
       ? 'Face ID'
       : biometricType === 'touchid'
         ? 'Touch ID'
         : 'Biometrics';
 
+  const isWarmSession = !isUnlocked && hasActiveSession;
+
   const vaultStatusLabel = !isPinConfigured
     ? 'Not Configured'
     : isUnlocked
       ? 'Unlocked'
-      : 'Locked';
+      : isWarmSession
+        ? 'Quick-Switch Active'
+        : 'Locked';
 
   const vaultStatusColor = !isPinConfigured
     ? colors.textTertiary
     : isUnlocked
       ? colors.vault
-      : colors.success;
+      : isWarmSession
+        ? colors.vaultAmber
+        : colors.success;
+
+  const vaultStatusBg = isUnlocked
+    ? colors.vaultMuted
+    : isWarmSession
+      ? colors.vaultAmberMuted
+      : colors.card;
+
+  const vaultStatusBorder = isUnlocked
+    ? colors.vaultBorder
+    : isWarmSession
+      ? 'rgba(245, 158, 11, 0.35)'
+      : colors.border;
+
+  const handleToggleBiometrics = async (next: boolean) => {
+    if (biometricBusy) return;
+    void Haptics.selectionAsync();
+    setBiometricBusy(true);
+    try {
+      const result = await testAndSetBiometricsEnabled(next);
+      if (!result.ok && result.isExpoGoLimitation) {
+        Alert.alert(
+          'Face ID in Expo Go',
+          result.message ??
+            'Expo Go restricts Face ID on iOS. Your Vault PIN works now; Face ID activates automatically in EAS builds.',
+        );
+      } else if (!result.ok && !result.cancelled && result.message) {
+        Alert.alert('Biometrics Unavailable', result.message);
+      }
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
 
   const handleToggleAutoNext = (value: boolean) => {
     void Haptics.selectionAsync();
@@ -183,7 +266,7 @@ export default function MoreScreen() {
         <View
           style={[
             styles.card,
-            isUnlocked && { borderColor: colors.vaultBorder },
+            (isUnlocked || isWarmSession) && { borderColor: colors.vaultBorder },
           ]}
         >
           {/* Status Row */}
@@ -203,17 +286,17 @@ export default function MoreScreen() {
             <View style={styles.rowBody}>
               <Text style={styles.rowTitle}>Vault Status</Text>
               <Text style={styles.rowSubtitle}>
-                Hidden 18+ library & isolated history
+                {isWarmSession
+                  ? 'Tap the Privacy Eye to re-enter without PIN'
+                  : 'Hidden 18+ library & isolated history'}
               </Text>
             </View>
             <View
               style={[
                 styles.statusPill,
                 {
-                  backgroundColor: isUnlocked
-                    ? colors.vaultMuted
-                    : colors.card,
-                  borderColor: isUnlocked ? colors.vaultBorder : colors.border,
+                  backgroundColor: vaultStatusBg,
+                  borderColor: vaultStatusBorder,
                 },
               ]}
             >
@@ -229,15 +312,11 @@ export default function MoreScreen() {
           <View style={styles.divider} />
 
           {/* Set Up / Change PIN */}
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              openAuthModal(isPinConfigured ? 'change' : 'setup');
-            }}
-            style={({ pressed }) => [
-              styles.row,
-              pressed && styles.rowPressed,
-            ]}
+          <AnimatedPressable
+            onPress={() => openAuthModal(isPinConfigured ? 'change' : 'setup')}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.row}
           >
             <View
               style={[styles.iconBadge, { backgroundColor: colors.card }]}
@@ -263,10 +342,10 @@ export default function MoreScreen() {
               size={17}
               color={colors.textMuted}
             />
-          </Pressable>
+          </AnimatedPressable>
 
-          {/* Biometrics Switch */}
-          {biometricsAvailable ? (
+          {/* Biometrics Switch + Expo Go Inline Note */}
+          {biometricsAvailable || isExpoGoFaceIdRestricted ? (
             <>
               <View style={styles.divider} />
               <View style={styles.row}>
@@ -291,14 +370,27 @@ export default function MoreScreen() {
                 </View>
                 <Switch
                   value={biometricsEnabled}
-                  onValueChange={(val) => {
-                    void Haptics.selectionAsync();
-                    void setBiometricsEnabled(val);
-                  }}
+                  disabled={biometricBusy}
+                  onValueChange={(val) => void handleToggleBiometrics(val)}
                   trackColor={{ false: colors.border, true: colors.vault }}
                   thumbColor="#FFFFFF"
                 />
               </View>
+
+              {isExpoGoFaceIdRestricted ? (
+                <View style={styles.expoGoNotice}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={15}
+                    color={colors.vault}
+                    style={styles.expoGoNoticeIcon}
+                  />
+                  <Text style={styles.expoGoNoticeText}>
+                    Expo Go restricts Face ID on iOS. Your Vault PIN works now;
+                    Face ID activates automatically in EAS builds.
+                  </Text>
+                </View>
+              ) : null}
             </>
           ) : null}
 
@@ -339,58 +431,32 @@ export default function MoreScreen() {
             <View style={styles.stackedHeader}>
               <Text style={styles.rowTitle}>Auto-Lock Timeout</Text>
               <Text style={styles.rowSubtitle}>
-                Lock vault automatically on background
+                Keep quick-switch warm when hidden or backgrounded
               </Text>
             </View>
-            <View style={styles.segmentedControl}>
-              {TIMEOUT_OPTIONS.map((opt) => {
-                const active = autoLockTimeoutSeconds === opt.seconds;
-                return (
-                  <Pressable
-                    key={opt.label}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      void setAutoLockTimeoutSeconds(opt.seconds);
-                    }}
-                    style={[
-                      styles.segmentItem,
-                      active && { backgroundColor: colors.vault },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        active && styles.segmentTextActive,
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <AnimatedSegmentedControl<TimeoutValue>
+              options={TIMEOUT_OPTIONS}
+              value={normalizeTimeoutValue(autoLockTimeoutSeconds)}
+              onChange={(next) => void setAutoLockTimeoutSeconds(Number(next))}
+              accentColor={colors.vault}
+              size="sm"
+            />
           </View>
 
-          {/* Lock Vault Now CTA when Unlocked */}
-          {isUnlocked ? (
+          {/* Lock Vault Now CTA whenever Unlocked or Quick-Switch Session Active */}
+          {isUnlocked || hasActiveSession ? (
             <>
               <View style={styles.divider} />
               <View style={styles.lockNowWrap}>
-                <Pressable
-                  onPress={() => {
-                    void Haptics.notificationAsync(
-                      Haptics.NotificationFeedbackType.Success,
-                    );
-                    lockVault();
-                  }}
-                  style={({ pressed }) => [
-                    styles.lockNowButton,
-                    pressed && styles.pressed,
-                  ]}
+                <AnimatedPressable
+                  onPress={lockVault}
+                  pressScale={0.97}
+                  haptic="medium"
+                  style={styles.lockNowButton}
                 >
                   <Ionicons name="lock-closed" size={16} color="#FFFFFF" />
                   <Text style={styles.lockNowButtonText}>Lock Vault Now</Text>
-                </Pressable>
+                </AnimatedPressable>
               </View>
             </>
           ) : null}
@@ -407,40 +473,15 @@ export default function MoreScreen() {
                 Can also be overridden per series inside the reader
               </Text>
             </View>
-            <View style={styles.segmentedControl}>
-              {(
-                [
-                  { id: 'webtoon', label: 'Webtoon' },
-                  { id: 'manga_rtl', label: 'Manga RTL' },
-                ] as { id: ReadingMode; label: string }[]
-              ).map((mode) => {
-                const active = readerSettings.defaultReadingMode === mode.id;
-                return (
-                  <Pressable
-                    key={mode.id}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      void updateReaderSettings({
-                        defaultReadingMode: mode.id,
-                      });
-                    }}
-                    style={[
-                      styles.segmentItem,
-                      active && { backgroundColor: accent },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        active && styles.segmentTextActive,
-                      ]}
-                    >
-                      {mode.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <AnimatedSegmentedControl<ReadingMode>
+              options={READING_MODE_OPTIONS}
+              value={readerSettings.defaultReadingMode}
+              onChange={(mode) =>
+                void updateReaderSettings({ defaultReadingMode: mode })
+              }
+              accentColor={accent}
+              size="sm"
+            />
           </View>
 
           <View style={styles.divider} />
@@ -448,38 +489,20 @@ export default function MoreScreen() {
           {/* Preload Pages */}
           <View style={styles.stackedRow}>
             <View style={styles.stackedHeader}>
-              <Text style={styles.rowTitle}>Preload Pages Ahead</Text>
+              <Text style={styles.rowTitle}>Preload Pages</Text>
               <Text style={styles.rowSubtitle}>
                 Prefetches upcoming panels for instant scrolling
               </Text>
             </View>
-            <View style={styles.segmentedControl}>
-              {PRELOAD_OPTIONS.map((count) => {
-                const active = readerSettings.preloadAhead === count;
-                return (
-                  <Pressable
-                    key={count}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      void updateReaderSettings({ preloadAhead: count });
-                    }}
-                    style={[
-                      styles.segmentItem,
-                      active && { backgroundColor: accent },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        active && styles.segmentTextActive,
-                      ]}
-                    >
-                      {count} pages
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <AnimatedSegmentedControl<PreloadValue>
+              options={PRELOAD_OPTIONS}
+              value={normalizePreloadValue(readerSettings.preloadAhead)}
+              onChange={(next) =>
+                void updateReaderSettings({ preloadAhead: Number(next) })
+              }
+              accentColor={accent}
+              size="sm"
+            />
           </View>
 
           <View style={styles.divider} />
@@ -567,15 +590,11 @@ export default function MoreScreen() {
         {/* STORAGE & SOURCES SECTION */}
         <Text style={styles.sectionLabel}>STORAGE & SOURCES</Text>
         <View style={styles.card}>
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setCategoryModalVisible(true);
-            }}
-            style={({ pressed }) => [
-              styles.row,
-              pressed && styles.rowPressed,
-            ]}
+          <AnimatedPressable
+            onPress={() => setCategoryModalVisible(true)}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.row}
           >
             <View
               style={[styles.iconBadge, { backgroundColor: colors.card }]}
@@ -595,16 +614,15 @@ export default function MoreScreen() {
               size={17}
               color={colors.textMuted}
             />
-          </Pressable>
+          </AnimatedPressable>
 
           <View style={styles.divider} />
 
-          <Pressable
+          <AnimatedPressable
             onPress={handleClearImageCache}
-            style={({ pressed }) => [
-              styles.row,
-              pressed && styles.rowPressed,
-            ]}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.row}
           >
             <View
               style={[styles.iconBadge, { backgroundColor: colors.card }]}
@@ -626,16 +644,15 @@ export default function MoreScreen() {
               size={17}
               color={colors.textMuted}
             />
-          </Pressable>
+          </AnimatedPressable>
 
           <View style={styles.divider} />
 
-          <Pressable
+          <AnimatedPressable
             onPress={handleClearCookies}
-            style={({ pressed }) => [
-              styles.row,
-              pressed && styles.rowPressed,
-            ]}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.row}
           >
             <View
               style={[styles.iconBadge, { backgroundColor: colors.card }]}
@@ -659,7 +676,7 @@ export default function MoreScreen() {
               size={17}
               color={colors.textMuted}
             />
-          </Pressable>
+          </AnimatedPressable>
         </View>
 
         {/* Footer */}
@@ -721,9 +738,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
   },
-  rowPressed: {
-    backgroundColor: colors.cardPressed,
-  },
   iconBadge: {
     width: 34,
     height: 34,
@@ -767,6 +781,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  expoGoNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.xs + 2,
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.md,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    backgroundColor: colors.vaultMuted,
+    borderWidth: layout.hairline,
+    borderColor: colors.vaultBorder,
+  },
+  expoGoNoticeIcon: {
+    marginTop: 1,
+  },
+  expoGoNoticeText: {
+    ...typography.caption1,
+    color: colors.textSecondary,
+    flex: 1,
+    lineHeight: 17,
+  },
   stackedRow: {
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
@@ -774,30 +810,6 @@ const styles = StyleSheet.create({
   },
   stackedHeader: {
     gap: 2,
-  },
-  segmentedControl: {
-    flexDirection: 'row',
-    backgroundColor: colors.card,
-    borderRadius: radii.md,
-    padding: 3,
-    borderWidth: layout.hairline,
-    borderColor: colors.borderSubtle,
-    gap: 3,
-  },
-  segmentItem: {
-    flex: 1,
-    height: 34,
-    borderRadius: radii.sm + 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  segmentTextActive: {
-    color: '#FFFFFF',
   },
   lockNowWrap: {
     padding: spacing.md,
@@ -815,9 +827,6 @@ const styles = StyleSheet.create({
     ...typography.callout,
     fontWeight: '700',
     color: '#FFFFFF',
-  },
-  pressed: {
-    opacity: 0.78,
   },
   footer: {
     alignItems: 'center',

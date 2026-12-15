@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,7 +13,12 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { EmptyState, MangaCard } from '../../src/components';
+import {
+  AnimatedPanel,
+  AnimatedPressable,
+  EmptyState,
+  MangaCard,
+} from '../../src/components';
 import { saveCookies } from '../../src/db';
 import { CloudflareWebViewModal } from '../../src/features/cloudflare';
 import {
@@ -144,7 +148,6 @@ export default function BrowseScreen() {
   }, [query, runGlobalSearch]);
 
   const handleOpenSource = useCallback((sourceId: string) => {
-    void Haptics.selectionAsync();
     router.push({
       pathname: '/source/[sourceId]',
       params: { sourceId },
@@ -165,8 +168,11 @@ export default function BrowseScreen() {
   }, []);
 
   const handleOpenWebView = useCallback(
-    (source: Pick<MangaSource, 'id' | 'name' | 'baseUrl'>, url?: string, retrySearchAfterCapture?: boolean) => {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    (
+      source: Pick<MangaSource, 'id' | 'name' | 'baseUrl'>,
+      url?: string,
+      retrySearchAfterCapture?: boolean,
+    ) => {
       setCloudflareTarget({
         sourceId: source.id,
         sourceName: source.name,
@@ -205,7 +211,7 @@ export default function BrowseScreen() {
     [cloudflareTarget, runGlobalSearch, submittedQuery],
   );
 
-  const isSearchActive = query.trim().length > 0;
+  const isSearching = query.trim().length > 0;
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -222,7 +228,7 @@ export default function BrowseScreen() {
         <View
           style={[
             styles.searchBar,
-            isSearchActive && {
+            isSearching && {
               borderColor: isUnlocked ? colors.vaultBorder : colors.borderFocused,
             },
           ]}
@@ -241,20 +247,23 @@ export default function BrowseScreen() {
           {searching ? (
             <ActivityIndicator size="small" color={accent} />
           ) : query.length > 0 ? (
-            <Pressable
+            <AnimatedPressable
               onPress={() => {
                 setQuery('');
                 setSubmittedQuery('');
                 setSearchResults([]);
               }}
+              pressScale={0.9}
+              haptic="selection"
               hitSlop={layout.hitSlop}
+              accessibilityLabel="Clear search"
             >
               <Ionicons
                 name="close-circle"
                 size={18}
                 color={colors.textTertiary}
               />
-            </Pressable>
+            </AnimatedPressable>
           ) : null}
         </View>
       </View>
@@ -267,274 +276,276 @@ export default function BrowseScreen() {
           { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xxl },
         ]}
       >
-        {isSearchActive ? (
-          /* Global Search Results */
-          <View style={styles.resultsContainer}>
-            {searching && searchResults.length === 0 ? (
-              <View style={styles.searchingState}>
-                <ActivityIndicator size="large" color={accent} />
-                <Text style={styles.searchingText}>
-                  Searching Asura Scans, Omega Scans, Mgeko & Manga District...
-                </Text>
-              </View>
-            ) : searchResults.length === 0 ? (
-              <EmptyState
-                compact
-                icon="search-outline"
-                accentColor={accent}
-                title="Search all sources"
-                subtitle="Type at least 2 characters or press Search to query all 4 sources in parallel."
-              />
-            ) : (
-              searchResults.map((result) => {
-                const source = getSourceById(result.sourceId);
-                const visual = getSourceVisual({
-                  id: result.sourceId,
-                  name: result.sourceName,
-                });
+        <AnimatedPanel transitionKey={isSearching ? 'search' : 'sources'}>
+          {isSearching ? (
+            /* Global Search Results */
+            <View style={styles.resultsContainer}>
+              {searching && searchResults.length === 0 ? (
+                <View style={styles.searchingState}>
+                  <ActivityIndicator size="large" color={accent} />
+                  <Text style={styles.searchingText}>
+                    Searching Asura Scans, Omega Scans, Mgeko & Manga District...
+                  </Text>
+                </View>
+              ) : searchResults.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon="search-outline"
+                  accentColor={accent}
+                  title="Search all sources"
+                  subtitle="Type at least 2 characters or press Search to query all 4 sources in parallel."
+                />
+              ) : (
+                searchResults.map((result) => {
+                  const source = getSourceById(result.sourceId);
+                  const visual = getSourceVisual({
+                    id: result.sourceId,
+                    name: result.sourceName,
+                  });
 
-                return (
-                  <View key={result.sourceId} style={styles.sourceResultBlock}>
-                    <View style={styles.sourceResultHeader}>
-                      <View style={styles.sourceResultTitleRow}>
+                  return (
+                    <View key={result.sourceId} style={styles.sourceResultBlock}>
+                      <View style={styles.sourceResultHeader}>
+                        <View style={styles.sourceResultTitleRow}>
+                          <View
+                            style={[
+                              styles.miniMonogram,
+                              { backgroundColor: visual.bg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.miniMonogramText,
+                                { color: visual.tint },
+                              ]}
+                            >
+                              {visual.monogram}
+                            </Text>
+                          </View>
+                          <Text style={styles.sourceResultName}>
+                            {result.sourceName}
+                          </Text>
+                          <View style={styles.resultCountChip}>
+                            <Text style={styles.resultCountText}>
+                              {result.items.length}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {result.requiresCloudflare && source ? (
+                          <AnimatedPressable
+                            onPress={() =>
+                              handleOpenWebView(
+                                source,
+                                result.challengeUrl ?? source.baseUrl,
+                                true,
+                              )
+                            }
+                            pressScale={0.94}
+                            haptic="light"
+                            style={styles.cfRetryBtn}
+                          >
+                            <Ionicons
+                              name="shield-outline"
+                              size={13}
+                              color={colors.warning}
+                            />
+                            <Text style={styles.cfRetryText}>
+                              Solve Cloudflare
+                            </Text>
+                          </AnimatedPressable>
+                        ) : (
+                          <AnimatedPressable
+                            onPress={() => handleOpenSource(result.sourceId)}
+                            pressScale={0.94}
+                            haptic="selection"
+                            hitSlop={layout.hitSlop}
+                            style={styles.seeAllBtn}
+                          >
+                            <Text style={[styles.seeAllText, { color: accent }]}>
+                              See all
+                            </Text>
+                            <Ionicons
+                              name="chevron-forward"
+                              size={14}
+                              color={accent}
+                            />
+                          </AnimatedPressable>
+                        )}
+                      </View>
+
+                      {result.requiresCloudflare ? (
+                        <AnimatedPressable
+                          onPress={() => {
+                            if (source) {
+                              handleOpenWebView(
+                                source,
+                                result.challengeUrl ?? source.baseUrl,
+                                true,
+                              );
+                            }
+                          }}
+                          pressScale={0.98}
+                          haptic="light"
+                          style={styles.errorCard}
+                        >
+                          <Ionicons
+                            name="globe-outline"
+                            size={18}
+                            color={colors.warning}
+                          />
+                          <Text style={styles.errorCardText}>
+                            Cloudflare check required. Tap to verify in WebView
+                            and retry search.
+                          </Text>
+                        </AnimatedPressable>
+                      ) : result.error ? (
+                        <View style={styles.errorCard}>
+                          <Ionicons
+                            name="alert-circle-outline"
+                            size={18}
+                            color={colors.textTertiary}
+                          />
+                          <Text style={styles.errorCardText} numberOfLines={2}>
+                            {result.error}
+                          </Text>
+                          <AnimatedPressable
+                            onPress={() => void runGlobalSearch(submittedQuery)}
+                            pressScale={0.94}
+                            haptic="selection"
+                            style={styles.retrySmallBtn}
+                          >
+                            <Text style={styles.retrySmallText}>Retry</Text>
+                          </AnimatedPressable>
+                        </View>
+                      ) : result.items.length === 0 ? (
+                        <View style={styles.noMatchRow}>
+                          <Text style={styles.noMatchText}>
+                            No results on {result.sourceName} for “
+                            {submittedQuery}”.
+                          </Text>
+                        </View>
+                      ) : (
+                        <FlatList
+                          data={result.items}
+                          keyExtractor={(item) => `${item.sourceId}::${item.id}`}
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={styles.carouselContent}
+                          ItemSeparatorComponent={() => (
+                            <View style={styles.carouselGap} />
+                          )}
+                          renderItem={({ item }) => (
+                            <MangaCard
+                              title={item.title}
+                              coverUrl={item.coverUrl}
+                              sourceId={item.sourceId}
+                              width={118}
+                              onPress={() => handleOpenManga(item)}
+                            />
+                          )}
+                        />
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          ) : (
+            /* Installed Sources List */
+            <View style={styles.sourcesSection}>
+              <Text style={styles.sectionLabel}>INSTALLED SOURCES</Text>
+
+              <View style={styles.groupedCard}>
+                {sources.map((source, index) => {
+                  const visual = getSourceVisual(source);
+                  const isLast = index === sources.length - 1;
+
+                  return (
+                    <View key={source.id}>
+                      <AnimatedPressable
+                        onPress={() => handleOpenSource(source.id)}
+                        pressScale={0.985}
+                        haptic="selection"
+                        style={styles.sourceRow}
+                      >
                         <View
                           style={[
-                            styles.miniMonogram,
+                            styles.monogramBadge,
                             { backgroundColor: visual.bg },
                           ]}
                         >
                           <Text
-                            style={[
-                              styles.miniMonogramText,
-                              { color: visual.tint },
-                            ]}
+                            style={[styles.monogramText, { color: visual.tint }]}
                           >
                             {visual.monogram}
                           </Text>
                         </View>
-                        <Text style={styles.sourceResultName}>
-                          {result.sourceName}
-                        </Text>
-                        <View style={styles.resultCountChip}>
-                          <Text style={styles.resultCountText}>
-                            {result.items.length}
+
+                        <View style={styles.sourceMeta}>
+                          <View style={styles.sourceNameRow}>
+                            <Text style={styles.sourceName} numberOfLines={1}>
+                              {source.name}
+                            </Text>
+                            {source.isNsfw ? (
+                              <View style={styles.nsfwPill}>
+                                <Text style={styles.nsfwPillText}>18+</Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text style={styles.sourceUrl} numberOfLines={1}>
+                            {cleanHostname(source.baseUrl)} ·{' '}
+                            {source.lang.toUpperCase()}
                           </Text>
                         </View>
-                      </View>
 
-                      {result.requiresCloudflare && source ? (
-                        <Pressable
-                          onPress={() =>
-                            handleOpenWebView(
-                              source,
-                              result.challengeUrl ?? source.baseUrl,
-                              true,
-                            )
-                          }
-                          style={({ pressed }) => [
-                            styles.cfRetryBtn,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Ionicons
-                            name="shield-outline"
-                            size={13}
-                            color={colors.warning}
-                          />
-                          <Text style={styles.cfRetryText}>
-                            Solve Cloudflare
-                          </Text>
-                        </Pressable>
-                      ) : (
-                        <Pressable
-                          onPress={() => handleOpenSource(result.sourceId)}
+                        <AnimatedPressable
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            handleOpenWebView(source);
+                          }}
+                          pressScale={0.93}
+                          haptic="light"
                           hitSlop={layout.hitSlop}
-                          style={({ pressed }) => [
-                            styles.seeAllBtn,
-                            pressed && styles.pressed,
-                          ]}
+                          style={styles.webViewPill}
+                          accessibilityLabel={`Open ${source.name} in WebView`}
                         >
-                          <Text style={[styles.seeAllText, { color: accent }]}>
-                            See all
-                          </Text>
                           <Ionicons
-                            name="chevron-forward"
-                            size={14}
-                            color={accent}
+                            name="globe-outline"
+                            size={15}
+                            color={colors.textSecondary}
                           />
-                        </Pressable>
-                      )}
+                          <Text style={styles.webViewPillText}>WebView</Text>
+                        </AnimatedPressable>
+
+                        <Ionicons
+                          name="chevron-forward"
+                          size={17}
+                          color={colors.textMuted}
+                        />
+                      </AnimatedPressable>
+
+                      {!isLast ? <View style={styles.rowSeparator} /> : null}
                     </View>
+                  );
+                })}
+              </View>
 
-                    {result.requiresCloudflare ? (
-                      <Pressable
-                        onPress={() => {
-                          if (source) {
-                            handleOpenWebView(
-                              source,
-                              result.challengeUrl ?? source.baseUrl,
-                              true,
-                            );
-                          }
-                        }}
-                        style={styles.errorCard}
-                      >
-                        <Ionicons
-                          name="globe-outline"
-                          size={18}
-                          color={colors.warning}
-                        />
-                        <Text style={styles.errorCardText}>
-                          Cloudflare check required. Tap to verify in WebView
-                          and retry search.
-                        </Text>
-                      </Pressable>
-                    ) : result.error ? (
-                      <View style={styles.errorCard}>
-                        <Ionicons
-                          name="alert-circle-outline"
-                          size={18}
-                          color={colors.textTertiary}
-                        />
-                        <Text style={styles.errorCardText} numberOfLines={2}>
-                          {result.error}
-                        </Text>
-                        <Pressable
-                          onPress={() => void runGlobalSearch(submittedQuery)}
-                          style={styles.retrySmallBtn}
-                        >
-                          <Text style={styles.retrySmallText}>Retry</Text>
-                        </Pressable>
-                      </View>
-                    ) : result.items.length === 0 ? (
-                      <View style={styles.noMatchRow}>
-                        <Text style={styles.noMatchText}>
-                          No results on {result.sourceName} for “
-                          {submittedQuery}”.
-                        </Text>
-                      </View>
-                    ) : (
-                      <FlatList
-                        data={result.items}
-                        keyExtractor={(item) => `${item.sourceId}::${item.id}`}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.carouselContent}
-                        ItemSeparatorComponent={() => (
-                          <View style={styles.carouselGap} />
-                        )}
-                        renderItem={({ item }) => (
-                          <MangaCard
-                            title={item.title}
-                            coverUrl={item.coverUrl}
-                            sourceId={item.sourceId}
-                            width={118}
-                            onPress={() => handleOpenManga(item)}
-                          />
-                        )}
-                      />
-                    )}
-                  </View>
-                );
-              })
-            )}
-          </View>
-        ) : (
-          /* Installed Sources List */
-          <View style={styles.sourcesSection}>
-            <Text style={styles.sectionLabel}>INSTALLED SOURCES</Text>
-
-            <View style={styles.groupedCard}>
-              {sources.map((source, index) => {
-                const visual = getSourceVisual(source);
-                const isLast = index === sources.length - 1;
-
-                return (
-                  <View key={source.id}>
-                    <Pressable
-                      onPress={() => handleOpenSource(source.id)}
-                      style={({ pressed }) => [
-                        styles.sourceRow,
-                        pressed && styles.sourceRowPressed,
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.monogramBadge,
-                          { backgroundColor: visual.bg },
-                        ]}
-                      >
-                        <Text
-                          style={[styles.monogramText, { color: visual.tint }]}
-                        >
-                          {visual.monogram}
-                        </Text>
-                      </View>
-
-                      <View style={styles.sourceMeta}>
-                        <View style={styles.sourceNameRow}>
-                          <Text style={styles.sourceName} numberOfLines={1}>
-                            {source.name}
-                          </Text>
-                          {source.isNsfw ? (
-                            <View style={styles.nsfwPill}>
-                              <Text style={styles.nsfwPillText}>18+</Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        <Text style={styles.sourceUrl} numberOfLines={1}>
-                          {cleanHostname(source.baseUrl)} ·{' '}
-                          {source.lang.toUpperCase()}
-                        </Text>
-                      </View>
-
-                      <Pressable
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          handleOpenWebView(source);
-                        }}
-                        hitSlop={layout.hitSlop}
-                        style={({ pressed }) => [
-                          styles.webViewPill,
-                          pressed && styles.pressed,
-                        ]}
-                        accessibilityLabel={`Open ${source.name} in WebView`}
-                      >
-                        <Ionicons
-                          name="globe-outline"
-                          size={15}
-                          color={colors.textSecondary}
-                        />
-                        <Text style={styles.webViewPillText}>WebView</Text>
-                      </Pressable>
-
-                      <Ionicons
-                        name="chevron-forward"
-                        size={17}
-                        color={colors.textMuted}
-                      />
-                    </Pressable>
-
-                    {!isLast ? <View style={styles.rowSeparator} /> : null}
-                  </View>
-                );
-              })}
+              <View style={styles.tipCard}>
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={18}
+                  color={colors.textSecondary}
+                />
+                <Text style={styles.tipText}>
+                  Use the <Text style={styles.tipBold}>WebView</Text> button on
+                  any source to clear Cloudflare challenges and save session
+                  cookies automatically.
+                </Text>
+              </View>
             </View>
-
-            <View style={styles.tipCard}>
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={18}
-                color={colors.textSecondary}
-              />
-              <Text style={styles.tipText}>
-                Use the <Text style={styles.tipBold}>WebView</Text> button on
-                any source to clear Cloudflare challenges and save session
-                cookies automatically.
-              </Text>
-            </View>
-          </View>
-        )}
+          )}
+        </AnimatedPanel>
       </ScrollView>
 
       {/* Built-in Cloudflare WebView Modal */}
@@ -629,9 +640,6 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
-  },
-  sourceRowPressed: {
-    backgroundColor: colors.cardPressed,
   },
   monogramBadge: {
     width: 44,
@@ -845,8 +853,5 @@ const styles = StyleSheet.create({
   noMatchText: {
     ...typography.footnote,
     color: colors.textTertiary,
-  },
-  pressed: {
-    opacity: 0.72,
   },
 });

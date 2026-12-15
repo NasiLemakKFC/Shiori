@@ -8,15 +8,24 @@ import {
   StyleSheet,
   Text,
   View,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import Animated, {
+  Easing,
+  interpolateColor,
   useAnimatedStyle,
   useSharedValue,
   withSequence,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useVaultStore } from '../../store/useVaultStore';
+import { scheduleOnRN } from 'react-native-worklets';
+import {
+  EXPO_GO_FACE_ID_MESSAGE,
+  useVaultStore,
+} from '../../store/useVaultStore';
 import { colors, radii, spacing, typography } from '../../theme/tokens';
 import { isValidPin, verifyPin } from './pinCrypto';
 
@@ -44,10 +53,161 @@ const KEYPAD_ROWS: readonly (readonly string[])[] = [
 const MAX_PIN_LENGTH = 6;
 const MIN_PIN_LENGTH = 4;
 
+const SPRING_MODAL = { damping: 24, stiffness: 250, mass: 0.85 } as const;
+const SPRING_KEY_DOWN = { damping: 18, stiffness: 440, mass: 0.58 } as const;
+const SPRING_KEY_UP = { damping: 16, stiffness: 320, mass: 0.7 } as const;
+const SPRING_DOT_POP = { damping: 11, stiffness: 460, mass: 0.55 } as const;
+const SPRING_DOT_SETTLE = { damping: 16, stiffness: 320, mass: 0.7 } as const;
+
+interface PinDotProps {
+  filled: boolean;
+  hasError: boolean;
+}
+
+const PinDot = React.memo(function PinDot({
+  filled,
+  hasError,
+}: PinDotProps): React.JSX.Element {
+  const scale = useSharedValue(1);
+  const fillProgress = useSharedValue(filled ? 1 : 0);
+  const errorProgress = useSharedValue(hasError ? 1 : 0);
+  const prevFilledRef = useRef(filled);
+
+  useEffect(() => {
+    const wasFilled = prevFilledRef.current;
+    prevFilledRef.current = filled;
+
+    fillProgress.value = withTiming(filled ? 1 : 0, {
+      duration: 110,
+      easing: Easing.out(Easing.quad),
+    });
+
+    if (filled && !wasFilled) {
+      scale.value = withSequence(
+        withSpring(1.34, SPRING_DOT_POP),
+        withSpring(1, SPRING_DOT_SETTLE),
+      );
+    } else if (!filled && wasFilled) {
+      scale.value = withSpring(1, SPRING_DOT_SETTLE);
+    }
+  }, [filled, fillProgress, scale]);
+
+  useEffect(() => {
+    errorProgress.value = withTiming(hasError ? 1 : 0, { duration: 140 });
+  }, [hasError, errorProgress]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const idleBorder = interpolateColor(
+      errorProgress.value,
+      [0, 1],
+      [colors.textTertiary, colors.danger],
+    );
+    const borderColor = interpolateColor(
+      fillProgress.value,
+      [0, 1],
+      [idleBorder, colors.vault],
+    );
+    const backgroundColor = interpolateColor(
+      fillProgress.value,
+      [0, 1],
+      ['rgba(168, 85, 247, 0)', colors.vault],
+    );
+
+    return {
+      transform: [{ scale: scale.value }],
+      borderColor,
+      backgroundColor,
+    };
+  });
+
+  return <Animated.View style={[styles.dot, animatedStyle]} />;
+});
+
+interface KeypadSpringButtonProps {
+  onPress: () => void;
+  disabled?: boolean;
+  pressScale?: number;
+  variant: 'digit' | 'action' | 'pill';
+  accessibilityLabel: string;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+const KeypadSpringButton = React.memo(function KeypadSpringButton({
+  onPress,
+  disabled = false,
+  pressScale = 0.92,
+  variant,
+  accessibilityLabel,
+  style,
+  children,
+}: KeypadSpringButtonProps): React.JSX.Element {
+  const scale = useSharedValue(1);
+  const pressed = useSharedValue(0);
+
+  const handlePressIn = useCallback(() => {
+    if (disabled) return;
+    scale.value = withSpring(pressScale, SPRING_KEY_DOWN);
+    pressed.value = withTiming(1, { duration: 65 });
+  }, [disabled, pressScale, scale, pressed]);
+
+  const handlePressOut = useCallback(() => {
+    scale.value = withSpring(1, SPRING_KEY_UP);
+    pressed.value = withTiming(0, { duration: 140 });
+  }, [scale, pressed]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    if (variant === 'digit') {
+      return {
+        transform: [{ scale: scale.value }],
+        backgroundColor: interpolateColor(
+          pressed.value,
+          [0, 1],
+          [colors.card, colors.cardPressed],
+        ),
+        borderColor: interpolateColor(
+          pressed.value,
+          [0, 1],
+          [colors.border, colors.vaultBorder],
+        ),
+      };
+    }
+
+    if (variant === 'action') {
+      return {
+        transform: [{ scale: scale.value }],
+        backgroundColor: interpolateColor(
+          pressed.value,
+          [0, 1],
+          ['rgba(31, 31, 38, 0)', colors.cardPressed],
+        ),
+      };
+    }
+
+    return {
+      transform: [{ scale: scale.value }],
+      opacity: 1 - pressed.value * 0.12,
+    };
+  });
+
+  return (
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+    >
+      <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>
+    </Pressable>
+  );
+});
+
 export function VaultAuthModal({
   onSuccess,
   onCancel,
-}: VaultAuthModalProps): React.JSX.Element {
+}: VaultAuthModalProps): React.JSX.Element | null {
   const insets = useSafeAreaInsets();
 
   const visible = useVaultStore((s) => s.authModalVisible);
@@ -57,32 +217,135 @@ export function VaultAuthModal({
   const biometricsAvailable = useVaultStore((s) => s.biometricsAvailable);
   const biometricsEnabled = useVaultStore((s) => s.biometricsEnabled);
   const biometricType = useVaultStore((s) => s.biometricType);
+  const isExpoGoFaceIdRestricted = useVaultStore(
+    (s) => s.isExpoGoFaceIdRestricted,
+  );
+  const lastBiometricError = useVaultStore((s) => s.lastBiometricError);
   const closeAuthModal = useVaultStore((s) => s.closeAuthModal);
+  const clearBiometricError = useVaultStore((s) => s.clearBiometricError);
   const unlockWithBiometrics = useVaultStore((s) => s.unlockWithBiometrics);
   const unlockWithPin = useVaultStore((s) => s.unlockWithPin);
   const setupPin = useVaultStore((s) => s.setupPin);
   const changePin = useVaultStore((s) => s.changePin);
 
+  const [mounted, setMounted] = useState(visible);
   const [step, setStep] = useState<FlowStep>('unlock');
   const [pinInput, setPinInput] = useState('');
   const [draftPin, setDraftPin] = useState('');
   const [verifiedOldPin, setVerifiedOldPin] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const autoBioTriggeredRef = useRef(false);
+
+  // Modal entrance / exit shared values
+  const backdropOpacity = useSharedValue(0);
+  const contentOpacity = useSharedValue(0);
+  const contentTranslateY = useSharedValue(28);
+  const contentScale = useSharedValue(0.95);
+
+  // Step transition & wrong-PIN shake shared values
+  const headerOpacity = useSharedValue(1);
+  const headerTranslateY = useSharedValue(0);
   const shakeX = useSharedValue(0);
+
+  const handleExitComplete = useCallback(() => {
+    if (!useVaultStore.getState().authModalVisible) {
+      setMounted(false);
+    }
+  }, []);
+
+  // Drive smooth spring entrance & clean exit unmount
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      backdropOpacity.value = withTiming(1, {
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+      });
+      contentOpacity.value = withTiming(1, {
+        duration: 190,
+        easing: Easing.out(Easing.cubic),
+      });
+      contentTranslateY.value = withSpring(0, SPRING_MODAL);
+      contentScale.value = withSpring(1, SPRING_MODAL);
+    } else if (mounted) {
+      contentOpacity.value = withTiming(0, {
+        duration: 150,
+        easing: Easing.in(Easing.cubic),
+      });
+      contentTranslateY.value = withTiming(24, {
+        duration: 165,
+        easing: Easing.in(Easing.cubic),
+      });
+      contentScale.value = withTiming(0.96, {
+        duration: 165,
+        easing: Easing.in(Easing.cubic),
+      });
+      backdropOpacity.value = withTiming(
+        0,
+        {
+          duration: 175,
+          easing: Easing.in(Easing.cubic),
+        },
+        (finished) => {
+          if (finished) {
+            scheduleOnRN(handleExitComplete);
+          }
+        },
+      );
+    }
+  }, [
+    visible,
+    mounted,
+    backdropOpacity,
+    contentOpacity,
+    contentTranslateY,
+    contentScale,
+    handleExitComplete,
+  ]);
+
+  // Subtle step transition micro-motion when advancing PIN setup / change steps
+  useEffect(() => {
+    if (!visible) return;
+    headerOpacity.value = 0.55;
+    headerTranslateY.value = 8;
+    headerOpacity.value = withTiming(1, {
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+    });
+    headerTranslateY.value = withSpring(0, SPRING_MODAL);
+  }, [step, visible, headerOpacity, headerTranslateY]);
 
   const triggerShake = useCallback(() => {
     shakeX.value = withSequence(
-      withTiming(-12, { duration: 45 }),
-      withTiming(12, { duration: 45 }),
-      withTiming(-10, { duration: 45 }),
-      withTiming(10, { duration: 45 }),
-      withTiming(-6, { duration: 40 }),
-      withTiming(0, { duration: 40 }),
+      withTiming(-12, { duration: 42 }),
+      withTiming(12, { duration: 42 }),
+      withTiming(-9, { duration: 42 }),
+      withTiming(9, { duration: 42 }),
+      withTiming(-5, { duration: 38 }),
+      withTiming(4, { duration: 36 }),
+      withTiming(0, { duration: 36 }),
     );
   }, [shakeX]);
+
+  const backdropAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  const contentAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: contentOpacity.value,
+    transform: [
+      { translateY: contentTranslateY.value },
+      { scale: contentScale.value },
+    ],
+  }));
+
+  const headerAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: headerOpacity.value,
+    transform: [{ translateY: headerTranslateY.value }],
+  }));
 
   const dotsAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: shakeX.value }],
@@ -92,7 +355,8 @@ export function VaultAuthModal({
     step === 'unlock' &&
     isPinConfigured &&
     biometricsAvailable &&
-    biometricsEnabled;
+    biometricsEnabled &&
+    !isExpoGoFaceIdRestricted;
 
   const biometricLabel = useMemo(() => {
     if (biometricType === 'faceid') return 'Face ID';
@@ -106,9 +370,18 @@ export function VaultAuthModal({
   }, [biometricType]);
 
   const handleBiometricPress = useCallback(async () => {
-    if (busy || !canUseBiometrics) return;
+    if (busy) return;
+    if (isExpoGoFaceIdRestricted) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setErrorText(null);
+      setInfoNotice(EXPO_GO_FACE_ID_MESSAGE);
+      return;
+    }
+    if (!canUseBiometrics) return;
+
     setBusy(true);
     setErrorText(null);
+    setInfoNotice(null);
     try {
       const ok = await unlockWithBiometrics();
       if (ok) {
@@ -118,7 +391,13 @@ export function VaultAuthModal({
     } finally {
       setBusy(false);
     }
-  }, [busy, canUseBiometrics, unlockWithBiometrics, onSuccess]);
+  }, [
+    busy,
+    isExpoGoFaceIdRestricted,
+    canUseBiometrics,
+    unlockWithBiometrics,
+    onSuccess,
+  ]);
 
   // Reset modal flow whenever it opens
   useEffect(() => {
@@ -139,10 +418,11 @@ export function VaultAuthModal({
     setDraftPin('');
     setVerifiedOldPin('');
     setErrorText(null);
+    setInfoNotice(null);
     setBusy(false);
   }, [visible, mode, isPinConfigured]);
 
-  // Auto-prompt Face ID / Touch ID once on open if enabled in unlock mode
+  // Auto-prompt Face ID / Touch ID once on open if enabled & supported in current runtime
   useEffect(() => {
     if (
       visible &&
@@ -153,13 +433,14 @@ export function VaultAuthModal({
       autoBioTriggeredRef.current = true;
       const timeout = setTimeout(() => {
         void handleBiometricPress();
-      }, 220);
+      }, 240);
       return () => clearTimeout(timeout);
     }
     return undefined;
   }, [visible, step, canUseBiometrics, handleBiometricPress]);
 
   const handleDismiss = useCallback(() => {
+    void Haptics.selectionAsync();
     closeAuthModal();
     onCancel?.();
   }, [closeAuthModal, onCancel]);
@@ -167,6 +448,7 @@ export function VaultAuthModal({
   const failWithFeedback = useCallback(
     (message: string) => {
       setErrorText(message);
+      setInfoNotice(null);
       setPinInput('');
       triggerShake();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -179,6 +461,7 @@ export function VaultAuthModal({
       if (busy || !isValidPin(candidate)) return;
       setBusy(true);
       setErrorText(null);
+      setInfoNotice(null);
 
       try {
         switch (step) {
@@ -303,6 +586,10 @@ export function VaultAuthModal({
 
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       setErrorText(null);
+      setInfoNotice(null);
+      if (lastBiometricError) {
+        clearBiometricError();
+      }
       const next = `${pinInput}${digit}`;
       setPinInput(next);
 
@@ -312,7 +599,14 @@ export function VaultAuthModal({
         void submitPin(next);
       }
     },
-    [busy, expectedLength, pinInput, submitPin],
+    [
+      busy,
+      expectedLength,
+      pinInput,
+      lastBiometricError,
+      clearBiometricError,
+      submitPin,
+    ],
   );
 
   const handleBackspace = useCallback(() => {
@@ -369,21 +663,37 @@ export function VaultAuthModal({
     return Math.max(MIN_PIN_LENGTH, Math.min(MAX_PIN_LENGTH, pinInput.length));
   }, [expectedLength, pinInput.length]);
 
+  const activeBiometricHint =
+    step === 'unlock' ? infoNotice ?? lastBiometricError : null;
+
+  if (!mounted) {
+    return null;
+  }
+
   return (
     <Modal
-      visible={visible}
+      visible={mounted}
       transparent
-      animationType="fade"
+      animationType="none"
       statusBarTranslucent
       onRequestClose={handleDismiss}
     >
       <View style={styles.root}>
-        <BlurView intensity={75} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={styles.scrim} />
+        {/* Animated Backdrop & AMOLED Blur */}
+        <Animated.View style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}>
+          <BlurView
+            intensity={80}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={[StyleSheet.absoluteFill, styles.scrim]} />
+        </Animated.View>
 
-        <View
+        {/* Spring-Animated Foreground Content */}
+        <Animated.View
           style={[
             styles.content,
+            contentAnimatedStyle,
             {
               paddingTop: Math.max(insets.top, spacing.lg) + spacing.sm,
               paddingBottom: Math.max(insets.bottom, spacing.xl) + spacing.sm,
@@ -393,60 +703,61 @@ export function VaultAuthModal({
           {/* Top Bar */}
           <View style={styles.topBar}>
             <View style={styles.topBarSpacer} />
-            <Pressable
+            <KeypadSpringButton
+              variant="pill"
+              pressScale={0.94}
               onPress={handleDismiss}
-              hitSlop={12}
-              accessibilityRole="button"
               accessibilityLabel="Cancel vault authentication"
-              style={({ pressed }) => [
-                styles.cancelButton,
-                pressed && styles.cancelButtonPressed,
-              ]}
+              style={styles.cancelButton}
             >
               <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
+            </KeypadSpringButton>
           </View>
 
           {/* Header & PIN Dots */}
           <View style={styles.headerSection}>
-            <View style={styles.shieldBadge}>
-              <Ionicons
-                name={isCreatingPin ? 'key-outline' : 'shield-checkmark'}
-                size={30}
-                color={colors.vault}
-              />
-            </View>
+            <Animated.View style={[styles.headerInner, headerAnimatedStyle]}>
+              <View style={styles.shieldBadge}>
+                <Ionicons
+                  name={isCreatingPin ? 'key-outline' : 'shield-checkmark'}
+                  size={30}
+                  color={colors.vault}
+                />
+              </View>
 
-            <Text style={styles.title}>{headerCopy.title}</Text>
-            <Text style={styles.subtitle}>{headerCopy.subtitle}</Text>
-
-            <Animated.View style={[styles.dotsRow, dotsAnimatedStyle]}>
-              {Array.from({ length: dotCount }).map((_, index) => {
-                const filled = index < pinInput.length;
-                return (
-                  <View
-                    key={index}
-                    style={[
-                      styles.dot,
-                      filled && styles.dotFilled,
-                      errorText ? styles.dotError : null,
-                    ]}
-                  />
-                );
-              })}
+              <Text style={styles.title}>{headerCopy.title}</Text>
+              <Text style={styles.subtitle}>{headerCopy.subtitle}</Text>
             </Animated.View>
 
+            <Animated.View style={[styles.dotsRow, dotsAnimatedStyle]}>
+              {Array.from({ length: dotCount }).map((_, index) => (
+                <PinDot
+                  key={index}
+                  filled={index < pinInput.length}
+                  hasError={Boolean(errorText)}
+                />
+              ))}
+            </Animated.View>
+
+            {/* Feedback / Status / Action Slot */}
             <View style={styles.feedbackSlot}>
               {errorText ? (
-                <Text style={styles.errorText}>{errorText}</Text>
+                <View style={styles.errorPill}>
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={15}
+                    color={colors.danger}
+                  />
+                  <Text style={styles.errorText}>{errorText}</Text>
+                </View>
               ) : isCreatingPin && pinInput.length >= MIN_PIN_LENGTH ? (
-                <Pressable
+                <KeypadSpringButton
+                  variant="pill"
+                  pressScale={0.96}
                   onPress={() => void submitPin(pinInput)}
                   disabled={busy}
-                  style={({ pressed }) => [
-                    styles.continuePill,
-                    pressed && styles.continuePillPressed,
-                  ]}
+                  accessibilityLabel={`Continue with ${pinInput.length}-digit PIN`}
+                  style={styles.continuePill}
                 >
                   <Text style={styles.continuePillText}>
                     Continue with {pinInput.length}-digit PIN
@@ -456,15 +767,25 @@ export function VaultAuthModal({
                     size={15}
                     color={colors.textPrimary}
                   />
-                </Pressable>
+                </KeypadSpringButton>
+              ) : activeBiometricHint ? (
+                <View style={styles.noticePill}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={15}
+                    color={colors.vaultAmber}
+                    style={styles.noticeIcon}
+                  />
+                  <Text style={styles.noticeText}>{activeBiometricHint}</Text>
+                </View>
               ) : canUseBiometrics ? (
-                <Pressable
+                <KeypadSpringButton
+                  variant="pill"
+                  pressScale={0.96}
                   onPress={() => void handleBiometricPress()}
                   disabled={busy}
-                  style={({ pressed }) => [
-                    styles.bioPill,
-                    pressed && styles.bioPillPressed,
-                  ]}
+                  accessibilityLabel={`Unlock with ${biometricLabel}`}
+                  style={styles.bioPill}
                 >
                   <Ionicons
                     name={biometricIconName}
@@ -474,7 +795,24 @@ export function VaultAuthModal({
                   <Text style={styles.bioPillText}>
                     Unlock with {biometricLabel}
                   </Text>
-                </Pressable>
+                </KeypadSpringButton>
+              ) : step === 'unlock' && isExpoGoFaceIdRestricted ? (
+                <KeypadSpringButton
+                  variant="pill"
+                  pressScale={0.97}
+                  onPress={() => void handleBiometricPress()}
+                  accessibilityLabel="Why Face ID is unavailable in Expo Go"
+                  style={styles.expoGoHintPill}
+                >
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={15}
+                    color={colors.vaultAmber}
+                  />
+                  <Text style={styles.expoGoHintText}>
+                    Face ID unavailable in Expo Go · Use PIN
+                  </Text>
+                </KeypadSpringButton>
               ) : null}
             </View>
           </View>
@@ -484,19 +822,17 @@ export function VaultAuthModal({
             {KEYPAD_ROWS.map((row, rowIndex) => (
               <View key={rowIndex} style={styles.keypadRow}>
                 {row.map((digit) => (
-                  <Pressable
+                  <KeypadSpringButton
                     key={digit}
+                    variant="digit"
+                    pressScale={0.92}
                     disabled={busy}
                     onPress={() => handleDigitPress(digit)}
-                    accessibilityRole="button"
                     accessibilityLabel={`Digit ${digit}`}
-                    style={({ pressed }) => [
-                      styles.keyButton,
-                      pressed && styles.keyButtonPressed,
-                    ]}
+                    style={styles.keyButton}
                   >
                     <Text style={styles.keyDigit}>{digit}</Text>
-                  </Pressable>
+                  </KeypadSpringButton>
                 ))}
               </View>
             ))}
@@ -504,48 +840,57 @@ export function VaultAuthModal({
             {/* Bottom Row: Biometrics / 0 / Backspace */}
             <View style={styles.keypadRow}>
               {canUseBiometrics ? (
-                <Pressable
+                <KeypadSpringButton
+                  variant="action"
+                  pressScale={0.9}
                   disabled={busy}
                   onPress={() => void handleBiometricPress()}
-                  accessibilityRole="button"
                   accessibilityLabel={`Unlock with ${biometricLabel}`}
-                  style={({ pressed }) => [
-                    styles.keyActionButton,
-                    pressed && styles.keyButtonPressed,
-                  ]}
+                  style={styles.keyActionButton}
                 >
                   <Ionicons
                     name={biometricIconName}
                     size={28}
                     color={colors.vault}
                   />
-                </Pressable>
+                </KeypadSpringButton>
+              ) : step === 'unlock' && isExpoGoFaceIdRestricted ? (
+                <KeypadSpringButton
+                  variant="action"
+                  pressScale={0.92}
+                  disabled={busy}
+                  onPress={() => void handleBiometricPress()}
+                  accessibilityLabel="Face ID unavailable in Expo Go"
+                  style={styles.keyActionButton}
+                >
+                  <Ionicons
+                    name="scan-outline"
+                    size={26}
+                    color={colors.textMuted}
+                  />
+                </KeypadSpringButton>
               ) : (
                 <View style={styles.keyPlaceholder} />
               )}
 
-              <Pressable
+              <KeypadSpringButton
+                variant="digit"
+                pressScale={0.92}
                 disabled={busy}
                 onPress={() => handleDigitPress('0')}
-                accessibilityRole="button"
                 accessibilityLabel="Digit 0"
-                style={({ pressed }) => [
-                  styles.keyButton,
-                  pressed && styles.keyButtonPressed,
-                ]}
+                style={styles.keyButton}
               >
                 <Text style={styles.keyDigit}>0</Text>
-              </Pressable>
+              </KeypadSpringButton>
 
-              <Pressable
+              <KeypadSpringButton
+                variant="action"
+                pressScale={0.9}
                 disabled={busy || pinInput.length === 0}
                 onPress={handleBackspace}
-                accessibilityRole="button"
                 accessibilityLabel="Delete digit"
-                style={({ pressed }) => [
-                  styles.keyActionButton,
-                  pressed && pinInput.length > 0 && styles.keyButtonPressed,
-                ]}
+                style={styles.keyActionButton}
               >
                 <Ionicons
                   name="backspace-outline"
@@ -556,10 +901,10 @@ export function VaultAuthModal({
                       : colors.textMuted
                   }
                 />
-              </Pressable>
+              </KeypadSpringButton>
             </View>
           </View>
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -570,15 +915,9 @@ const KEY_SIZE = 74;
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
   },
   scrim: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    backgroundColor: 'rgba(0, 0, 0, 0.74)',
   },
   content: {
     flex: 1,
@@ -599,9 +938,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs + 2,
     borderRadius: radii.pill,
   },
-  cancelButtonPressed: {
-    backgroundColor: colors.cardPressed,
-  },
   cancelText: {
     ...typography.callout,
     color: colors.textSecondary,
@@ -610,6 +946,9 @@ const styles = StyleSheet.create({
   headerSection: {
     alignItems: 'center',
     marginTop: spacing.sm,
+  },
+  headerInner: {
+    alignItems: 'center',
   },
   shieldBadge: {
     width: 64,
@@ -647,27 +986,69 @@ const styles = StyleSheet.create({
     height: 14,
     borderRadius: 7,
     borderWidth: 1.5,
-    borderColor: colors.textTertiary,
-    backgroundColor: 'transparent',
-  },
-  dotFilled: {
-    borderColor: colors.vault,
-    backgroundColor: colors.vault,
-  },
-  dotError: {
-    borderColor: colors.danger,
   },
   feedbackSlot: {
-    minHeight: 44,
+    minHeight: 52,
     marginTop: spacing.lg,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: spacing.xs,
+  },
+  errorPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    backgroundColor: colors.dangerMuted,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(239, 68, 68, 0.4)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 3,
+    borderRadius: radii.pill,
+    maxWidth: 310,
   },
   errorText: {
     ...typography.footnote,
     color: colors.danger,
-    fontWeight: '500',
+    fontWeight: '600',
     textAlign: 'center',
+    flexShrink: 1,
+  },
+  noticePill: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.xs + 2,
+    backgroundColor: colors.vaultAmberMuted,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    maxWidth: 320,
+  },
+  noticeIcon: {
+    marginTop: 1,
+  },
+  noticeText: {
+    ...typography.caption1,
+    color: colors.textPrimary,
+    lineHeight: 17,
+    flexShrink: 1,
+  },
+  expoGoHintPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 3,
+    borderRadius: radii.pill,
+  },
+  expoGoHintText: {
+    ...typography.caption1,
+    color: colors.textSecondary,
+    fontWeight: '500',
   },
   continuePill: {
     flexDirection: 'row',
@@ -677,9 +1058,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm + 2,
     borderRadius: radii.pill,
-  },
-  continuePillPressed: {
-    opacity: 0.85,
   },
   continuePillText: {
     ...typography.subheadline,
@@ -696,9 +1074,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
     borderRadius: radii.pill,
-  },
-  bioPillPressed: {
-    opacity: 0.8,
   },
   bioPillText: {
     ...typography.subheadline,
@@ -721,15 +1096,9 @@ const styles = StyleSheet.create({
     width: KEY_SIZE,
     height: KEY_SIZE,
     borderRadius: KEY_SIZE / 2,
-    backgroundColor: colors.card,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  keyButtonPressed: {
-    backgroundColor: colors.cardPressed,
-    borderColor: colors.vaultBorder,
   },
   keyActionButton: {
     width: KEY_SIZE,

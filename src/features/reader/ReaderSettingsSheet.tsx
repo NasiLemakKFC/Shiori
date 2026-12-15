@@ -1,20 +1,21 @@
 import React, { useCallback } from 'react';
-import {
-  Modal,
-  Pressable,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
-import { BlurView } from 'expo-blur';
+import { StyleSheet, Switch, Text, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  AnimatedPressable,
+  AnimatedSegmentedControl,
+  AnimatedSheet,
+  LAYOUT_SPRING,
+  type SegmentedOption,
+} from '../../components/motion';
 import type { ReadingMode } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 
 export type PreloadPageCount = 3 | 4 | 5;
+
+type PreloadOptionKey = '3' | '4' | '5';
 
 export interface ReaderSettingsSheetProps {
   visible: boolean;
@@ -33,7 +34,25 @@ export interface ReaderSettingsSheetProps {
   onChangeTapZonesEnabled: (enabled: boolean) => void;
 }
 
-const PRELOAD_OPTIONS: readonly PreloadPageCount[] = [3, 4, 5];
+const READING_MODE_OPTIONS: readonly SegmentedOption<ReadingMode>[] = [
+  {
+    value: 'webtoon',
+    label: 'Webtoon',
+    icon: 'swap-vertical',
+  },
+  {
+    value: 'manga_rtl',
+    label: 'Manga RTL',
+    icon: 'book-outline',
+    activeIcon: 'book',
+  },
+];
+
+const PRELOAD_SEGMENT_OPTIONS: readonly SegmentedOption<PreloadOptionKey>[] = [
+  { value: '3', label: '3 pages' },
+  { value: '4', label: '4 pages' },
+  { value: '5', label: '5 pages' },
+];
 
 export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
   visible,
@@ -50,30 +69,31 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
   onChangeShowPageNumber,
   onChangeTapZonesEnabled,
 }) => {
-  const insets = useSafeAreaInsets();
   const normalizedPreload: PreloadPageCount =
     preloadCount <= 3 ? 3 : preloadCount >= 5 ? 5 : 4;
+  const preloadKey: PreloadOptionKey = String(
+    normalizedPreload,
+  ) as PreloadOptionKey;
 
   const handleSelectMode = useCallback(
     (mode: ReadingMode) => {
       if (mode === readingMode) {
         return;
       }
-      void Haptics.selectionAsync();
       onChangeReadingMode(mode);
     },
-    [readingMode, onChangeReadingMode]
+    [readingMode, onChangeReadingMode],
   );
 
   const handleSelectPreload = useCallback(
-    (count: PreloadPageCount) => {
-      if (count === normalizedPreload) {
+    (key: PreloadOptionKey) => {
+      const nextCount = Number(key) as PreloadPageCount;
+      if (nextCount === normalizedPreload) {
         return;
       }
-      void Haptics.selectionAsync();
-      onChangePreloadCount(count);
+      onChangePreloadCount(nextCount);
     },
-    [normalizedPreload, onChangePreloadCount]
+    [normalizedPreload, onChangePreloadCount],
   );
 
   const handleToggleAutoNext = useCallback(
@@ -81,7 +101,7 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
       void Haptics.selectionAsync();
       onChangeAutoNextChapter(value);
     },
-    [onChangeAutoNextChapter]
+    [onChangeAutoNextChapter],
   );
 
   const handleTogglePageNumber = useCallback(
@@ -89,7 +109,7 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
       void Haptics.selectionAsync();
       onChangeShowPageNumber(value);
     },
-    [onChangeShowPageNumber]
+    [onChangeShowPageNumber],
   );
 
   const handleToggleTapZones = useCallback(
@@ -97,7 +117,7 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
       void Haptics.selectionAsync();
       onChangeTapZonesEnabled(value);
     },
-    [onChangeTapZonesEnabled]
+    [onChangeTapZonesEnabled],
   );
 
   const tapZonesDescription =
@@ -106,266 +126,139 @@ export const ReaderSettingsSheet: React.FC<ReaderSettingsSheetProps> = ({
       : 'Left advances page, right goes back, center toggles controls';
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      onRequestClose={onClose}
-    >
-      <View style={styles.modalRoot}>
-        <Pressable
-          style={styles.backdrop}
-          onPress={onClose}
-          accessibilityLabel="Close reader settings"
-        />
-
-        <View style={styles.sheetContainer}>
-          <BlurView intensity={75} tint="dark" style={styles.blurSurface}>
-            <View
-              style={[
-                styles.sheetContent,
-                { paddingBottom: Math.max(insets.bottom, spacing.lg) + spacing.sm },
-              ]}
-            >
-              {/* Grabber */}
-              <View style={styles.grabberRow}>
-                <View style={styles.grabber} />
-              </View>
-
-              {/* Header */}
-              <View style={styles.headerRow}>
-                <View>
-                  <Text style={styles.headerTitle}>Reader Settings</Text>
-                  {isPerMangaOverride ? (
-                    <Text style={styles.headerSubtitle}>
-                      Reading mode saves per series
-                    </Text>
-                  ) : null}
-                </View>
-                <Pressable
-                  onPress={onClose}
-                  hitSlop={layout.hitSlop}
-                  style={({ pressed }) => [
-                    styles.closeButton,
-                    pressed && styles.pressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Done"
-                >
-                  <Ionicons name="close" size={20} color={colors.textSecondary} />
-                </Pressable>
-              </View>
-
-              {/* Reading Mode Segmented Control */}
-              <View style={styles.section}>
-                <Text style={styles.sectionLabel}>READING MODE</Text>
-                <View style={styles.segmentTrack}>
-                  <Pressable
-                    onPress={() => handleSelectMode('webtoon')}
-                    style={[
-                      styles.segmentItem,
-                      readingMode === 'webtoon' && styles.segmentItemActive,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: readingMode === 'webtoon' }}
-                  >
-                    <Ionicons
-                      name="swap-vertical"
-                      size={16}
-                      color={
-                        readingMode === 'webtoon'
-                          ? colors.textPrimary
-                          : colors.textSecondary
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        readingMode === 'webtoon' && styles.segmentTextActive,
-                      ]}
-                    >
-                      Webtoon
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => handleSelectMode('manga_rtl')}
-                    style={[
-                      styles.segmentItem,
-                      readingMode === 'manga_rtl' && styles.segmentItemActive,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: readingMode === 'manga_rtl' }}
-                  >
-                    <Ionicons
-                      name="book-outline"
-                      size={16}
-                      color={
-                        readingMode === 'manga_rtl'
-                          ? colors.textPrimary
-                          : colors.textSecondary
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        readingMode === 'manga_rtl' && styles.segmentTextActive,
-                      ]}
-                    >
-                      Manga RTL
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* Preload Pages Ahead */}
-              <View style={styles.section}>
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionLabel}>PRELOAD PAGES AHEAD</Text>
-                  <Text style={styles.sectionHint}>
-                    {normalizedPreload} pages buffered
-                  </Text>
-                </View>
-                <View style={styles.preloadRow}>
-                  {PRELOAD_OPTIONS.map((count) => {
-                    const isSelected = normalizedPreload === count;
-                    return (
-                      <Pressable
-                        key={count}
-                        onPress={() => handleSelectPreload(count)}
-                        style={[
-                          styles.preloadPill,
-                          isSelected && styles.preloadPillActive,
-                        ]}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isSelected }}
-                      >
-                        <Text
-                          style={[
-                            styles.preloadPillText,
-                            isSelected && styles.preloadPillTextActive,
-                          ]}
-                        >
-                          {count} pages
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* Toggle Switches */}
-              <View style={styles.switchesCard}>
-                <View style={styles.switchRow}>
-                  <View style={styles.switchTextWrap}>
-                    <Text style={styles.switchTitle}>
-                      Auto-transition next chapter
-                    </Text>
-                    <Text style={styles.switchSubtitle}>
-                      Seamlessly advance when reaching chapter end
-                    </Text>
-                  </View>
-                  <Switch
-                    value={autoNextChapter}
-                    onValueChange={handleToggleAutoNext}
-                    trackColor={{
-                      false: colors.border,
-                      true: colors.accent,
-                    }}
-                    thumbColor={colors.textPrimary}
-                    ios_backgroundColor={colors.border}
-                  />
-                </View>
-
-                <View style={styles.hairlineDivider} />
-
-                <View style={styles.switchRow}>
-                  <View style={styles.switchTextWrap}>
-                    <Text style={styles.switchTitle}>Show page number</Text>
-                    <Text style={styles.switchSubtitle}>
-                      Floating counter while controls are hidden
-                    </Text>
-                  </View>
-                  <Switch
-                    value={showPageNumber}
-                    onValueChange={handleTogglePageNumber}
-                    trackColor={{
-                      false: colors.border,
-                      true: colors.accent,
-                    }}
-                    thumbColor={colors.textPrimary}
-                    ios_backgroundColor={colors.border}
-                  />
-                </View>
-
-                <View style={styles.hairlineDivider} />
-
-                <View style={styles.switchRow}>
-                  <View style={styles.switchTextWrap}>
-                    <Text style={styles.switchTitle}>Tap zones</Text>
-                    <Text style={styles.switchSubtitle}>
-                      {tapZonesDescription}
-                    </Text>
-                  </View>
-                  <Switch
-                    value={tapZonesEnabled}
-                    onValueChange={handleToggleTapZones}
-                    trackColor={{
-                      false: colors.border,
-                      true: colors.accent,
-                    }}
-                    thumbColor={colors.textPrimary}
-                    ios_backgroundColor={colors.border}
-                  />
-                </View>
-              </View>
-            </View>
-          </BlurView>
+    <AnimatedSheet visible={visible} onClose={onClose} maxHeight="86%">
+      <View style={styles.sheetContent}>
+        {/* Header */}
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.headerTitle}>Reader Settings</Text>
+            {isPerMangaOverride ? (
+              <Text style={styles.headerSubtitle}>
+                Reading mode saves per series
+              </Text>
+            ) : null}
+          </View>
+          <AnimatedPressable
+            onPress={onClose}
+            hitSlop={layout.hitSlop}
+            pressScale={0.9}
+            haptic="selection"
+            style={styles.closeButton}
+            accessibilityRole="button"
+            accessibilityLabel="Done"
+          >
+            <Ionicons name="close" size={19} color={colors.textSecondary} />
+          </AnimatedPressable>
         </View>
+
+        {/* Reading Mode Segmented Control */}
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel}>READING MODE</Text>
+          <AnimatedSegmentedControl<ReadingMode>
+            options={READING_MODE_OPTIONS}
+            value={readingMode}
+            onChange={handleSelectMode}
+            accentColor={colors.accent}
+            size="md"
+          />
+        </View>
+
+        {/* Preload Pages Ahead Segmented Control */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionLabelInline}>PRELOAD PAGES AHEAD</Text>
+            <Text style={styles.sectionHint}>
+              {normalizedPreload} pages buffered
+            </Text>
+          </View>
+          <AnimatedSegmentedControl<PreloadOptionKey>
+            options={PRELOAD_SEGMENT_OPTIONS}
+            value={preloadKey}
+            onChange={handleSelectPreload}
+            accentColor={colors.accent}
+            size="sm"
+          />
+        </View>
+
+        {/* Toggle Switches */}
+        <Animated.View layout={LAYOUT_SPRING} style={styles.switchesCard}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchTextWrap}>
+              <Text style={styles.switchTitle}>
+                Auto-transition next chapter
+              </Text>
+              <Text style={styles.switchSubtitle}>
+                Seamlessly advance when reaching chapter end
+              </Text>
+            </View>
+            <Switch
+              value={autoNextChapter}
+              onValueChange={handleToggleAutoNext}
+              trackColor={{
+                false: colors.border,
+                true: colors.accent,
+              }}
+              thumbColor={colors.textPrimary}
+              ios_backgroundColor={colors.border}
+            />
+          </View>
+
+          <View style={styles.hairlineDivider} />
+
+          <View style={styles.switchRow}>
+            <View style={styles.switchTextWrap}>
+              <Text style={styles.switchTitle}>Show page number</Text>
+              <Text style={styles.switchSubtitle}>
+                Floating counter while controls are hidden
+              </Text>
+            </View>
+            <Switch
+              value={showPageNumber}
+              onValueChange={handleTogglePageNumber}
+              trackColor={{
+                false: colors.border,
+                true: colors.accent,
+              }}
+              thumbColor={colors.textPrimary}
+              ios_backgroundColor={colors.border}
+            />
+          </View>
+
+          <View style={styles.hairlineDivider} />
+
+          <View style={styles.switchRow}>
+            <View style={styles.switchTextWrap}>
+              <Text style={styles.switchTitle}>Tap zones</Text>
+              <Text style={styles.switchSubtitle}>{tapZonesDescription}</Text>
+            </View>
+            <Switch
+              value={tapZonesEnabled}
+              onValueChange={handleToggleTapZones}
+              trackColor={{
+                false: colors.border,
+                true: colors.accent,
+              }}
+              thumbColor={colors.textPrimary}
+              ios_backgroundColor={colors.border}
+            />
+          </View>
+        </Animated.View>
       </View>
-    </Modal>
+    </AnimatedSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  modalRoot: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.58)',
-  },
-  sheetContainer: {
-    borderTopLeftRadius: radii.xl,
-    borderTopRightRadius: radii.xl,
-    overflow: 'hidden',
-    borderTopWidth: layout.hairline,
-    borderColor: colors.border,
-  },
-  blurSurface: {
-    backgroundColor: 'rgba(13, 13, 15, 0.88)',
-  },
   sheetContent: {
     paddingHorizontal: spacing.lg,
-  },
-  grabberRow: {
-    alignItems: 'center',
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.xs,
-  },
-  grabber: {
-    width: 36,
-    height: 4,
-    borderRadius: radii.pill,
-    backgroundColor: colors.border,
+    paddingBottom: spacing.sm,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.md + 2,
   },
   headerTitle: {
     fontSize: 18,
@@ -379,15 +272,14 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeButton: {
-    width: 32,
-    height: 32,
+    width: 34,
+    height: 34,
     borderRadius: radii.pill,
     backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.7,
   },
   section: {
     marginBottom: spacing.lg,
@@ -405,65 +297,16 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
     marginBottom: spacing.sm,
   },
+  sectionLabelInline: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: colors.textTertiary,
+  },
   sectionHint: {
     fontSize: 12,
     color: colors.accent,
     fontWeight: '500',
-    marginBottom: spacing.sm,
-  },
-  segmentTrack: {
-    flexDirection: 'row',
-    backgroundColor: colors.card,
-    borderRadius: radii.md,
-    padding: 3,
-    borderWidth: layout.hairline,
-    borderColor: colors.border,
-  },
-  segmentItem: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs + 2,
-    paddingVertical: 10,
-    borderRadius: radii.sm + 2,
-  },
-  segmentItemActive: {
-    backgroundColor: colors.accent,
-  },
-  segmentText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  segmentTextActive: {
-    color: colors.textPrimary,
-  },
-  preloadRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  preloadPill: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: radii.md,
-    backgroundColor: colors.card,
-    borderWidth: layout.hairline,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  preloadPillActive: {
-    backgroundColor: colors.accentMuted,
-    borderColor: colors.accent,
-  },
-  preloadPillText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  preloadPillTextActive: {
-    color: colors.accent,
   },
   switchesCard: {
     backgroundColor: colors.card,

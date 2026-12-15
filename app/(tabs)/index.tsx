@@ -1,9 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
-  Modal,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -12,13 +10,28 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CategoryModal, EmptyState, MangaCard } from '../../src/components';
+import {
+  AnimatedPanel,
+  AnimatedPressable,
+  AnimatedSheet,
+  CategoryModal,
+  EmptyState,
+  MangaCard,
+} from '../../src/components';
 import { getSourceById } from '../../src/sources';
 import { useLibraryStore, useVaultStore } from '../../src/store';
 import { colors, layout, radii, spacing, typography } from '../../src/theme/tokens';
@@ -27,14 +40,41 @@ import type { LibraryManga } from '../../src/types/manga';
 const GRID_COLUMNS = 3;
 const GRID_PADDING = spacing.md;
 const GRID_GAP = spacing.sm + 2;
+const SHEET_DISMISS_HANDOFF_MS = 240;
+
+function WarmSessionDot() {
+  const reducedMotion = useReducedMotion();
+  const pulse = useSharedValue(1);
+
+  useEffect(() => {
+    if (reducedMotion) {
+      pulse.value = 1;
+      return;
+    }
+    pulse.value = withRepeat(
+      withSequence(
+        withTiming(0.45, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+  }, [pulse, reducedMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: pulse.value,
+  }));
+
+  return <Animated.View style={[styles.warmSessionDot, animatedStyle]} />;
+}
 
 export default function LibraryScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
 
   const isUnlocked = useVaultStore((s) => s.isUnlocked);
-  const isPinConfigured = useVaultStore((s) => s.isPinConfigured);
-  const openAuthModal = useVaultStore((s) => s.openAuthModal);
+  const hasActiveSession = useVaultStore((s) => s.hasActiveSession);
+  const toggleVaultView = useVaultStore((s) => s.toggleVaultView);
   const lockVault = useVaultStore((s) => s.lock);
 
   const normalManga = useLibraryStore((s) => s.normalManga);
@@ -55,11 +95,24 @@ export default function LibraryScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [actionManga, setActionManga] = useState<LibraryManga | null>(null);
+  const [sheetSnapshot, setSheetSnapshot] = useState<LibraryManga | null>(null);
   const [categoryModalMode, setCategoryModalMode] = useState<
     'manage' | 'assign' | null
   >(null);
   const [assignTargetManga, setAssignTargetManga] =
     useState<LibraryManga | null>(null);
+  const sheetTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  const clearSheetTransitionTimer = useCallback(() => {
+    if (sheetTransitionTimerRef.current !== null) {
+      clearTimeout(sheetTransitionTimerRef.current);
+      sheetTransitionTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearSheetTransitionTimer, [clearSheetTransitionTimer]);
 
   // Strict privacy isolation: never mix normal and private arrays
   const currentManga = isUnlocked ? privateManga : normalManga;
@@ -69,6 +122,7 @@ export default function LibraryScreen() {
     : activeCategoryId;
   const accent = isUnlocked ? colors.vault : colors.accent;
   const accentMuted = isUnlocked ? colors.vaultMuted : colors.accentMuted;
+  const isWarmSession = !isUnlocked && hasActiveSession;
 
   const cardWidth = useMemo(() => {
     const usable = width - GRID_PADDING * 2 - GRID_GAP * (GRID_COLUMNS - 1);
@@ -84,13 +138,15 @@ export default function LibraryScreen() {
 
   useEffect(() => {
     void loadLibrary(isUnlocked);
-    // Close any open manga/category modals when vault locks to avoid leaking private data
+    // Close any open manga/category modals and cancel deferred handoffs when vault hides/locks
     if (!isUnlocked) {
+      clearSheetTransitionTimer();
       setActionManga((prev) => (prev?.isPrivate ? null : prev));
+      setSheetSnapshot((prev) => (prev?.isPrivate ? null : prev));
       setAssignTargetManga((prev) => (prev?.isPrivate ? null : prev));
       setCategoryModalMode(null);
     }
-  }, [isUnlocked, loadLibrary]);
+  }, [clearSheetTransitionTimer, isUnlocked, loadLibrary]);
 
   const filteredManga = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -119,15 +175,22 @@ export default function LibraryScreen() {
 
   const handlePrivacyEyePress = useCallback(() => {
     if (isUnlocked) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      lockVault();
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       setSearchOpen(false);
       setSearchQuery('');
-      return;
+    } else if (hasActiveSession) {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } else {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    openAuthModal(isPinConfigured ? 'unlock' : 'setup');
-  }, [isUnlocked, isPinConfigured, lockVault, openAuthModal]);
+    toggleVaultView();
+  }, [hasActiveSession, isUnlocked, toggleVaultView]);
+
+  const handleHardLock = useCallback(() => {
+    lockVault();
+    setSearchOpen(false);
+    setSearchQuery('');
+  }, [lockVault]);
 
   const handleOpenManga = useCallback((manga: LibraryManga) => {
     router.push({
@@ -142,9 +205,14 @@ export default function LibraryScreen() {
     });
   }, []);
 
-  const handleLongPressManga = useCallback((manga: LibraryManga) => {
-    setActionManga(manga);
-  }, []);
+  const handleLongPressManga = useCallback(
+    (manga: LibraryManga) => {
+      clearSheetTransitionTimer();
+      setActionManga(manga);
+      setSheetSnapshot(manga);
+    },
+    [clearSheetTransitionTimer],
+  );
 
   const handleMoveToVault = useCallback(async () => {
     if (!actionManga) return;
@@ -167,45 +235,58 @@ export default function LibraryScreen() {
     if (!actionManga) return;
     const target = actionManga;
     setActionManga(null);
-    setAssignTargetManga(target);
-    setCategoryModalMode('assign');
-  }, [actionManga]);
+    clearSheetTransitionTimer();
+    sheetTransitionTimerRef.current = setTimeout(() => {
+      sheetTransitionTimerRef.current = null;
+      if (target.isPrivate && !useVaultStore.getState().isUnlocked) {
+        return;
+      }
+      setAssignTargetManga(target);
+      setCategoryModalMode('assign');
+    }, SHEET_DISMISS_HANDOFF_MS);
+  }, [actionManga, clearSheetTransitionTimer]);
 
   const handleRemoveFromLibrary = useCallback(() => {
     if (!actionManga) return;
     const target = actionManga;
     setActionManga(null);
-
-    Alert.alert(
-      'Remove from Library',
-      `Remove "${target.title}" from your ${target.isPrivate ? 'Private Vault' : 'Library'}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: () => {
-            void (async () => {
-              await toggleFavorite(
-                {
-                  id: target.id,
-                  sourceId: target.sourceId,
-                  sourceMangaId: target.sourceMangaId,
-                  url: target.url,
-                  title: target.title,
-                  coverUrl: target.coverUrl,
-                },
-                target.isPrivate,
-              );
-              void Haptics.notificationAsync(
-                Haptics.NotificationFeedbackType.Warning,
-              );
-            })();
+    clearSheetTransitionTimer();
+    sheetTransitionTimerRef.current = setTimeout(() => {
+      sheetTransitionTimerRef.current = null;
+      if (target.isPrivate && !useVaultStore.getState().isUnlocked) {
+        return;
+      }
+      Alert.alert(
+        'Remove from Library',
+        `Remove "${target.title}" from your ${target.isPrivate ? 'Private Vault' : 'Library'}?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: () => {
+              void (async () => {
+                await toggleFavorite(
+                  {
+                    id: target.id,
+                    sourceId: target.sourceId,
+                    sourceMangaId: target.sourceMangaId,
+                    url: target.url,
+                    title: target.title,
+                    coverUrl: target.coverUrl,
+                  },
+                  target.isPrivate,
+                );
+                void Haptics.notificationAsync(
+                  Haptics.NotificationFeedbackType.Warning,
+                );
+              })();
+            },
           },
-        },
-      ],
-    );
-  }, [actionManga, toggleFavorite]);
+        ],
+      );
+    }, SHEET_DISMISS_HANDOFF_MS);
+  }, [actionManga, clearSheetTransitionTimer, toggleFavorite]);
 
   const renderMangaItem = useCallback(
     ({ item }: { item: LibraryManga }) => (
@@ -224,12 +305,14 @@ export default function LibraryScreen() {
     [cardWidth, handleLongPressManga, handleOpenManga, isUnlocked],
   );
 
+  const displayedActionManga = actionManga ?? sheetSnapshot;
+
   const actionCoverHeaders = useMemo(() => {
-    if (!actionManga?.coverUrl) return undefined;
-    return getSourceById(actionManga.sourceId)?.getImageHeaders(
-      actionManga.coverUrl,
+    if (!displayedActionManga?.coverUrl) return undefined;
+    return getSourceById(displayedActionManga.sourceId)?.getImageHeaders(
+      displayedActionManga.coverUrl,
     );
-  }, [actionManga]);
+  }, [displayedActionManga]);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -265,19 +348,19 @@ export default function LibraryScreen() {
 
         <View style={styles.headerActions}>
           {/* Inline search toggle */}
-          <Pressable
+          <AnimatedPressable
             onPress={() => {
-              void Haptics.selectionAsync();
               setSearchOpen((prev) => {
                 if (prev) setSearchQuery('');
                 return !prev;
               });
             }}
+            pressScale={0.93}
+            haptic="selection"
             hitSlop={layout.hitSlop}
-            style={({ pressed }) => [
+            style={[
               styles.iconBtn,
               searchOpen && { backgroundColor: accentMuted },
-              pressed && styles.pressed,
             ]}
             accessibilityLabel="Search library"
           >
@@ -286,42 +369,50 @@ export default function LibraryScreen() {
               size={20}
               color={searchOpen ? accent : colors.textSecondary}
             />
-          </Pressable>
+          </AnimatedPressable>
 
-          {/* Signature Privacy Eye Icon (and quick Lock button when unlocked) */}
+          {/* Signature Privacy Eye Icon (3-state Quick-Switch + Hard Lock) */}
           {isUnlocked ? (
             <>
-              <Pressable
+              <AnimatedPressable
                 onPress={handlePrivacyEyePress}
+                pressScale={0.92}
                 hitSlop={layout.hitSlop}
-                style={({ pressed }) => [
-                  styles.eyeBtnUnlocked,
-                  pressed && styles.pressed,
-                ]}
-                accessibilityLabel="Lock Private Vault"
+                style={styles.eyeBtnUnlocked}
+                accessibilityLabel="Switch back to Normal Library"
               >
                 <Ionicons name="eye" size={20} color={colors.vault} />
-              </Pressable>
-              <Pressable
-                onPress={handlePrivacyEyePress}
+              </AnimatedPressable>
+              <AnimatedPressable
+                onPress={handleHardLock}
+                pressScale={0.92}
+                haptic="medium"
                 hitSlop={layout.hitSlop}
-                style={({ pressed }) => [
-                  styles.lockNowBtn,
-                  pressed && styles.pressed,
-                ]}
-                accessibilityLabel="Lock Private Vault Immediately"
+                style={styles.lockNowBtn}
+                accessibilityLabel="Hard Lock Private Vault"
               >
-                <Ionicons name="lock-closed" size={16} color="#FFFFFF" />
-              </Pressable>
+                <Ionicons name="lock-closed-outline" size={17} color="#FFFFFF" />
+              </AnimatedPressable>
             </>
-          ) : (
-            <Pressable
+          ) : isWarmSession ? (
+            <AnimatedPressable
               onPress={handlePrivacyEyePress}
+              onLongPress={handleHardLock}
+              pressScale={0.92}
+              longPressHaptic="medium"
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                pressed && styles.pressed,
-              ]}
+              style={styles.eyeBtnWarm}
+              accessibilityLabel="Quick-switch back to Private Vault. Long press to hard lock."
+            >
+              <Ionicons name="eye-outline" size={20} color={colors.vault} />
+              <WarmSessionDot />
+            </AnimatedPressable>
+          ) : (
+            <AnimatedPressable
+              onPress={handlePrivacyEyePress}
+              pressScale={0.92}
+              hitSlop={layout.hitSlop}
+              style={styles.iconBtn}
               accessibilityLabel="Unlock Private Vault"
             >
               <Ionicons
@@ -329,7 +420,7 @@ export default function LibraryScreen() {
                 size={21}
                 color={colors.textTertiary}
               />
-            </Pressable>
+            </AnimatedPressable>
           )}
         </View>
       </View>
@@ -357,8 +448,10 @@ export default function LibraryScreen() {
               clearButtonMode="while-editing"
             />
             {searchQuery.length > 0 ? (
-              <Pressable
+              <AnimatedPressable
                 onPress={() => setSearchQuery('')}
+                pressScale={0.9}
+                haptic="selection"
                 hitSlop={layout.hitSlop}
               >
                 <Ionicons
@@ -366,323 +459,304 @@ export default function LibraryScreen() {
                   size={17}
                   color={colors.textTertiary}
                 />
-              </Pressable>
+              </AnimatedPressable>
             ) : null}
           </View>
         </View>
       ) : null}
 
-      {/* Horizontal Category Pills */}
-      <View style={styles.categoriesWrap}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.categoriesContent}
-        >
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setActiveCategory(null, isUnlocked);
-            }}
-            style={[
-              styles.categoryPill,
-              currentCategoryId === null && {
-                backgroundColor: accent,
-                borderColor: accent,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.categoryPillText,
-                currentCategoryId === null && styles.categoryPillTextActive,
-              ]}
-            >
-              All
-            </Text>
-          </Pressable>
-
-          {currentCategories.map((cat) => {
-            const active = currentCategoryId === cat.id;
-            return (
-              <Pressable
-                key={cat.id}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setActiveCategory(cat.id, isUnlocked);
-                }}
-                onLongPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setAssignTargetManga(null);
-                  setCategoryModalMode('manage');
-                }}
-                style={[
-                  styles.categoryPill,
-                  active && {
-                    backgroundColor: accent,
-                    borderColor: accent,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.categoryPillText,
-                    active && styles.categoryPillTextActive,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {cat.name}
-                </Text>
-              </Pressable>
-            );
-          })}
-
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setAssignTargetManga(null);
-              setCategoryModalMode('manage');
-            }}
-            style={({ pressed }) => [
-              styles.categoryAddPill,
-              isUnlocked && { borderColor: colors.vaultBorder },
-              pressed && styles.pressed,
-            ]}
-            accessibilityLabel="Manage categories"
-          >
-            <Ionicons name="add" size={16} color={accent} />
-          </Pressable>
-        </ScrollView>
-      </View>
-
-      {/* 3-Column Library Grid */}
-      <FlatList
-        data={filteredManga}
-        keyExtractor={(item) => item.id}
-        numColumns={GRID_COLUMNS}
-        renderItem={renderMangaItem}
-        columnWrapperStyle={styles.gridRow}
-        contentContainerStyle={[
-          styles.gridContent,
-          { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
-          filteredManga.length === 0 && styles.gridEmptyContent,
-        ]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing || (loading && currentManga.length > 0)}
-            onRefresh={() => void handleRefresh()}
-            tintColor={accent}
-          />
-        }
-        ListEmptyComponent={
-          <EmptyState
-            icon={isUnlocked ? 'lock-closed-outline' : 'library-outline'}
-            accentColor={accent}
-            title={
-              searchQuery.trim().length > 0
-                ? 'No matching series'
-                : isUnlocked
-                  ? 'Private Vault is empty'
-                  : 'Your library is empty'
-            }
-            subtitle={
-              searchQuery.trim().length > 0
-                ? `No titles matched "${searchQuery.trim()}".`
-                : isUnlocked
-                  ? 'Long-press any manga in your library or toggle Private Vault on a manga page to hide it securely here.'
-                  : 'Discover manga from Asura Scans, Omega Scans, Mgeko, and Manga District in Browse.'
-            }
-            actionLabel={
-              searchQuery.trim().length > 0
-                ? 'Clear Filter'
-                : 'Explore Sources'
-            }
-            onAction={() => {
-              if (searchQuery.trim().length > 0) {
-                setSearchQuery('');
-              } else {
-                router.navigate('/(tabs)/browse');
-              }
-            }}
-          />
-        }
-      />
-
-      {/* iOS AMOLED Long-Press Action Sheet */}
-      <Modal
-        visible={actionManga !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActionManga(null)}
+      {/* Smoothly Transitioning Library Body (Category Strip + Manga Grid) */}
+      <AnimatedPanel
+        transitionKey={isUnlocked ? 'vault' : 'normal'}
+        style={styles.panelFlex}
       >
-        <View style={styles.sheetBackdrop}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setActionManga(null)}
-          />
-          {actionManga ? (
-            <View
+        {/* Horizontal Category Pills */}
+        <View style={styles.categoriesWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.categoriesContent}
+          >
+            <AnimatedPressable
+              onPress={() => setActiveCategory(null, isUnlocked)}
+              pressScale={0.95}
+              haptic="selection"
               style={[
-                styles.actionSheet,
-                { paddingBottom: Math.max(insets.bottom, spacing.lg) },
-                actionManga.isPrivate && { borderColor: colors.vaultBorder },
+                styles.categoryPill,
+                currentCategoryId === null && {
+                  backgroundColor: accent,
+                  borderColor: accent,
+                },
               ]}
             >
-              <BlurView
-                intensity={85}
-                tint="dark"
-                style={StyleSheet.absoluteFill}
-              />
-              <View style={styles.actionSheetTint} />
-
-              <View style={styles.sheetHandle} />
-
-              <View style={styles.sheetMangaHeader}>
-                <View style={styles.sheetThumb}>
-                  {actionManga.coverUrl ? (
-                    <Image
-                      source={
-                        actionCoverHeaders
-                          ? {
-                              uri: actionManga.coverUrl,
-                              headers: actionCoverHeaders,
-                            }
-                          : { uri: actionManga.coverUrl }
-                      }
-                      style={StyleSheet.absoluteFill}
-                      contentFit="cover"
-                      cachePolicy="memory-disk"
-                    />
-                  ) : (
-                    <Ionicons
-                      name="book-outline"
-                      size={20}
-                      color={colors.textTertiary}
-                    />
-                  )}
-                </View>
-                <View style={styles.sheetMangaMeta}>
-                  <Text style={styles.sheetMangaTitle} numberOfLines={2}>
-                    {actionManga.title}
-                  </Text>
-                  <Text style={styles.sheetMangaSub}>
-                    {getSourceById(actionManga.sourceId)?.name ??
-                      actionManga.sourceId}
-                    {actionManga.unreadCount > 0
-                      ? ` · ${actionManga.unreadCount} unread`
-                      : ''}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.sheetDivider} />
-
-              <Pressable
-                onPress={() => void handleMoveToVault()}
-                style={({ pressed }) => [
-                  styles.sheetActionRow,
-                  pressed && styles.sheetActionPressed,
+              <Text
+                style={[
+                  styles.categoryPillText,
+                  currentCategoryId === null && styles.categoryPillTextActive,
                 ]}
               >
-                <View
-                  style={[
-                    styles.sheetActionIcon,
-                    { backgroundColor: colors.vaultMuted },
-                  ]}
-                >
-                  <Ionicons
-                    name={
-                      actionManga.isPrivate
-                        ? 'lock-open-outline'
-                        : 'eye-off-outline'
-                    }
-                    size={19}
-                    color={colors.vault}
-                  />
-                </View>
-                <View style={styles.sheetActionTextWrap}>
-                  <Text style={styles.sheetActionTitle}>
-                    {actionManga.isPrivate
-                      ? 'Move to Normal Library'
-                      : 'Move to Private Vault'}
-                  </Text>
-                  <Text style={styles.sheetActionSub}>
-                    {actionManga.isPrivate
-                      ? 'Makes this series & its history visible normally'
-                      : 'Hides series & history behind Face ID / PIN'}
-                  </Text>
-                </View>
-              </Pressable>
+                All
+              </Text>
+            </AnimatedPressable>
 
-              <Pressable
-                onPress={handleOpenAssignCategories}
-                style={({ pressed }) => [
-                  styles.sheetActionRow,
-                  pressed && styles.sheetActionPressed,
-                ]}
-              >
-                <View
+            {currentCategories.map((cat) => {
+              const active = currentCategoryId === cat.id;
+              return (
+                <AnimatedPressable
+                  key={cat.id}
+                  onPress={() => setActiveCategory(cat.id, isUnlocked)}
+                  onLongPress={() => {
+                    setAssignTargetManga(null);
+                    setCategoryModalMode('manage');
+                  }}
+                  pressScale={0.95}
+                  haptic="selection"
+                  longPressHaptic="light"
                   style={[
-                    styles.sheetActionIcon,
-                    { backgroundColor: accentMuted },
+                    styles.categoryPill,
+                    active && {
+                      backgroundColor: accent,
+                      borderColor: accent,
+                    },
                   ]}
                 >
-                  <Ionicons name="pricetags-outline" size={19} color={accent} />
-                </View>
-                <View style={styles.sheetActionTextWrap}>
-                  <Text style={styles.sheetActionTitle}>Assign Categories</Text>
-                  <Text style={styles.sheetActionSub}>
-                    Organize inside{' '}
-                    {actionManga.isPrivate ? 'Private Vault' : 'Library'}
-                  </Text>
-                </View>
-              </Pressable>
-
-              <Pressable
-                onPress={handleRemoveFromLibrary}
-                style={({ pressed }) => [
-                  styles.sheetActionRow,
-                  pressed && styles.sheetActionPressed,
-                ]}
-              >
-                <View
-                  style={[
-                    styles.sheetActionIcon,
-                    { backgroundColor: colors.dangerMuted },
-                  ]}
-                >
-                  <Ionicons
-                    name="trash-outline"
-                    size={19}
-                    color={colors.danger}
-                  />
-                </View>
-                <View style={styles.sheetActionTextWrap}>
                   <Text
-                    style={[styles.sheetActionTitle, { color: colors.danger }]}
+                    style={[
+                      styles.categoryPillText,
+                      active && styles.categoryPillTextActive,
+                    ]}
+                    numberOfLines={1}
                   >
-                    Remove from Library
+                    {cat.name}
                   </Text>
-                  <Text style={styles.sheetActionSub}>
-                    Removes saved bookmark from your library
-                  </Text>
-                </View>
-              </Pressable>
+                </AnimatedPressable>
+              );
+            })}
 
-              <Pressable
-                onPress={() => setActionManga(null)}
-                style={({ pressed }) => [
-                  styles.sheetCancelBtn,
-                  pressed && styles.pressed,
+            <AnimatedPressable
+              onPress={() => {
+                setAssignTargetManga(null);
+                setCategoryModalMode('manage');
+              }}
+              pressScale={0.95}
+              haptic="selection"
+              style={[
+                styles.categoryAddPill,
+                isUnlocked && { borderColor: colors.vaultBorder },
+              ]}
+              accessibilityLabel="Manage categories"
+            >
+              <Ionicons name="add" size={16} color={accent} />
+            </AnimatedPressable>
+          </ScrollView>
+        </View>
+
+        {/* 3-Column Library Grid */}
+        <FlatList
+          data={filteredManga}
+          keyExtractor={(item) => item.id}
+          numColumns={GRID_COLUMNS}
+          renderItem={renderMangaItem}
+          columnWrapperStyle={styles.gridRow}
+          contentContainerStyle={[
+            styles.gridContent,
+            { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
+            filteredManga.length === 0 && styles.gridEmptyContent,
+          ]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing || (loading && currentManga.length > 0)}
+              onRefresh={() => void handleRefresh()}
+              tintColor={accent}
+            />
+          }
+          ListEmptyComponent={
+            <EmptyState
+              icon={isUnlocked ? 'lock-closed-outline' : 'library-outline'}
+              accentColor={accent}
+              title={
+                searchQuery.trim().length > 0
+                  ? 'No matching series'
+                  : isUnlocked
+                    ? 'Private Vault is empty'
+                    : 'Your library is empty'
+              }
+              subtitle={
+                searchQuery.trim().length > 0
+                  ? `No titles matched "${searchQuery.trim()}".`
+                  : isUnlocked
+                    ? 'Long-press any manga in your library or toggle Private Vault on a manga page to hide it securely here.'
+                    : 'Discover manga from Asura Scans, Omega Scans, Mgeko, and Manga District in Browse.'
+              }
+              actionLabel={
+                searchQuery.trim().length > 0
+                  ? 'Clear Filter'
+                  : 'Explore Sources'
+              }
+              onAction={() => {
+                if (searchQuery.trim().length > 0) {
+                  setSearchQuery('');
+                } else {
+                  router.navigate('/(tabs)/browse');
+                }
+              }}
+            />
+          }
+        />
+      </AnimatedPanel>
+
+      {/* Reanimated 4 iOS AMOLED Long-Press Action Sheet */}
+      <AnimatedSheet
+        visible={actionManga !== null}
+        onClose={() => setActionManga(null)}
+        accentBorderColor={
+          displayedActionManga?.isPrivate ? colors.vaultBorder : undefined
+        }
+        contentStyle={styles.actionSheetContent}
+      >
+        {displayedActionManga ? (
+          <View style={styles.sheetInner}>
+            <View style={styles.sheetMangaHeader}>
+              <View style={styles.sheetThumb}>
+                {displayedActionManga.coverUrl ? (
+                  <Image
+                    source={
+                      actionCoverHeaders
+                        ? {
+                            uri: displayedActionManga.coverUrl,
+                            headers: actionCoverHeaders,
+                          }
+                        : { uri: displayedActionManga.coverUrl }
+                    }
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                  />
+                ) : (
+                  <Ionicons
+                    name="book-outline"
+                    size={20}
+                    color={colors.textTertiary}
+                  />
+                )}
+              </View>
+              <View style={styles.sheetMangaMeta}>
+                <Text style={styles.sheetMangaTitle} numberOfLines={2}>
+                  {displayedActionManga.title}
+                </Text>
+                <Text style={styles.sheetMangaSub}>
+                  {getSourceById(displayedActionManga.sourceId)?.name ??
+                    displayedActionManga.sourceId}
+                  {displayedActionManga.unreadCount > 0
+                    ? ` · ${displayedActionManga.unreadCount} unread`
+                    : ''}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.sheetDivider} />
+
+            <AnimatedPressable
+              onPress={() => void handleMoveToVault()}
+              pressScale={0.98}
+              haptic="selection"
+              style={styles.sheetActionRow}
+            >
+              <View
+                style={[
+                  styles.sheetActionIcon,
+                  { backgroundColor: colors.vaultMuted },
                 ]}
               >
-                <Text style={styles.sheetCancelText}>Cancel</Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-      </Modal>
+                <Ionicons
+                  name={
+                    displayedActionManga.isPrivate
+                      ? 'lock-open-outline'
+                      : 'eye-off-outline'
+                  }
+                  size={19}
+                  color={colors.vault}
+                />
+              </View>
+              <View style={styles.sheetActionTextWrap}>
+                <Text style={styles.sheetActionTitle}>
+                  {displayedActionManga.isPrivate
+                    ? 'Move to Normal Library'
+                    : 'Move to Private Vault'}
+                </Text>
+                <Text style={styles.sheetActionSub}>
+                  {displayedActionManga.isPrivate
+                    ? 'Makes this series & its history visible normally'
+                    : 'Hides series & history behind Face ID / PIN'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <AnimatedPressable
+              onPress={handleOpenAssignCategories}
+              pressScale={0.98}
+              haptic="selection"
+              style={styles.sheetActionRow}
+            >
+              <View
+                style={[
+                  styles.sheetActionIcon,
+                  { backgroundColor: accentMuted },
+                ]}
+              >
+                <Ionicons name="pricetags-outline" size={19} color={accent} />
+              </View>
+              <View style={styles.sheetActionTextWrap}>
+                <Text style={styles.sheetActionTitle}>Assign Categories</Text>
+                <Text style={styles.sheetActionSub}>
+                  Organize inside{' '}
+                  {displayedActionManga.isPrivate ? 'Private Vault' : 'Library'}
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <AnimatedPressable
+              onPress={handleRemoveFromLibrary}
+              pressScale={0.98}
+              haptic="light"
+              style={styles.sheetActionRow}
+            >
+              <View
+                style={[
+                  styles.sheetActionIcon,
+                  { backgroundColor: colors.dangerMuted },
+                ]}
+              >
+                <Ionicons
+                  name="trash-outline"
+                  size={19}
+                  color={colors.danger}
+                />
+              </View>
+              <View style={styles.sheetActionTextWrap}>
+                <Text
+                  style={[styles.sheetActionTitle, { color: colors.danger }]}
+                >
+                  Remove from Library
+                </Text>
+                <Text style={styles.sheetActionSub}>
+                  Removes saved bookmark from your library
+                </Text>
+              </View>
+            </AnimatedPressable>
+
+            <AnimatedPressable
+              onPress={() => setActionManga(null)}
+              pressScale={0.97}
+              haptic="selection"
+              style={styles.sheetCancelBtn}
+            >
+              <Text style={styles.sheetCancelText}>Cancel</Text>
+            </AnimatedPressable>
+          </View>
+        ) : null}
+      </AnimatedSheet>
 
       {/* Category Create / Rename / Delete / Assign Modal */}
       <CategoryModal
@@ -707,6 +781,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.canvas,
+  },
+  panelFlex: {
+    flex: 1,
   },
   header: {
     flexDirection: 'row',
@@ -770,6 +847,30 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.55,
     shadowRadius: 8,
   },
+  eyeBtnWarm: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.vaultBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  warmSessionDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 7,
+    height: 7,
+    borderRadius: radii.pill,
+    backgroundColor: colors.vault,
+    shadowColor: colors.vault,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 4,
+  },
   lockNowBtn: {
     width: 34,
     height: 34,
@@ -777,9 +878,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.vault,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.72,
   },
   searchWrap: {
     paddingHorizontal: spacing.lg,
@@ -851,33 +949,12 @@ const styles = StyleSheet.create({
   gridRow: {
     gap: GRID_GAP,
   },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    justifyContent: 'flex-end',
-  },
-  actionSheet: {
-    borderTopLeftRadius: radii.xl + 4,
-    borderTopRightRadius: radii.xl + 4,
-    overflow: 'hidden',
-    borderTopWidth: layout.hairline,
-    borderLeftWidth: layout.hairline,
-    borderRightWidth: layout.hairline,
-    borderColor: colors.border,
-    paddingTop: spacing.sm,
+  actionSheetContent: {
     paddingHorizontal: spacing.lg,
   },
-  actionSheetTint: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(13, 13, 15, 0.86)',
-  },
-  sheetHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: radii.pill,
-    backgroundColor: colors.textMuted,
-    alignSelf: 'center',
-    marginBottom: spacing.md,
+  sheetInner: {
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xs,
   },
   sheetMangaHeader: {
     flexDirection: 'row',
@@ -918,9 +995,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     paddingHorizontal: spacing.xs,
     borderRadius: radii.md,
-  },
-  sheetActionPressed: {
-    backgroundColor: colors.cardPressed,
   },
   sheetActionIcon: {
     width: 38,

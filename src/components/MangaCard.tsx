@@ -1,6 +1,5 @@
 import React, { memo, useMemo } from 'react';
 import {
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -9,9 +8,9 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { getSourceById } from '../sources';
 import { colors, layout, radii, spacing } from '../theme/tokens';
+import { AnimatedPressable } from './motion';
 
 export interface MangaCardProps {
   title: string;
@@ -49,29 +48,21 @@ function MangaCardBase({
     return headers ? { uri: trimmed, headers } : { uri: trimmed };
   }, [coverUrl, sourceId]);
 
-  const handlePress = () => {
-    void Haptics.selectionAsync();
-    onPress();
-  };
-
-  const handleLongPress = () => {
-    if (!onLongPress) return;
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    onLongPress();
-  };
-
   const formattedUnread = unreadCount > 999 ? '999+' : String(unreadCount);
 
   return (
-    <Pressable
-      onPress={handlePress}
-      onLongPress={onLongPress ? handleLongPress : undefined}
+    <AnimatedPressable
+      onPress={onPress}
+      onLongPress={onLongPress}
       delayLongPress={260}
-      style={({ pressed }) => [
+      pressScale={0.96}
+      pressOpacity={0.92}
+      haptic="selection"
+      longPressHaptic="medium"
+      style={[
         styles.card,
         width !== undefined ? { width } : styles.cardFluid,
         isPrivate && styles.cardPrivateBorder,
-        pressed && styles.cardPressed,
         style,
       ]}
       accessibilityRole="button"
@@ -91,6 +82,15 @@ function MangaCardBase({
             <Ionicons name="book-outline" size={28} color={colors.textMuted} />
           </View>
         )}
+
+        {/* Crisp inner border sheen for premium AMOLED card separation */}
+        <View
+          pointerEvents="none"
+          style={[
+            styles.innerFrame,
+            isPrivate && styles.innerFramePrivate,
+          ]}
+        />
 
         {/* Top-left unread badge */}
         {unreadCount > 0 ? (
@@ -130,7 +130,7 @@ function MangaCardBase({
           </Text>
         </View>
       </View>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 
@@ -142,17 +142,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: colors.card,
     borderWidth: layout.hairline,
-    borderColor: colors.borderSubtle,
+    borderColor: colors.border,
   },
   cardFluid: {
     flex: 1,
   },
   cardPrivateBorder: {
     borderColor: colors.vaultBorder,
-  },
-  cardPressed: {
-    opacity: 0.84,
-    transform: [{ scale: 0.975 }],
   },
   posterContainer: {
     width: '100%',
@@ -166,6 +162,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.card,
   },
+  innerFrame: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: radii.md,
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  innerFramePrivate: {
+    borderColor: 'rgba(168, 85, 247, 0.25)',
+  },
   unreadBadge: {
     position: 'absolute',
     top: spacing.xs + 2,
@@ -173,9 +178,16 @@ const styles = StyleSheet.create({
     minWidth: 22,
     height: 20,
     paddingHorizontal: 6,
-    borderRadius: radii.xs + 2,
+    borderRadius: radii.sm - 2,
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.4,
+    shadowRadius: 2,
+    elevation: 2,
   },
   unreadBadgeNormal: {
     backgroundColor: colors.unreadBadgeBg,
@@ -195,22 +207,29 @@ const styles = StyleSheet.create({
     right: spacing.xs + 2,
     width: 22,
     height: 20,
-    borderRadius: radii.xs + 2,
-    backgroundColor: 'rgba(168, 85, 247, 0.88)',
+    borderRadius: radii.sm - 2,
+    backgroundColor: 'rgba(168, 85, 247, 0.92)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.4,
+    shadowRadius: 2,
+    elevation: 2,
   },
   labelBadge: {
     position: 'absolute',
     top: spacing.xs + 2,
     right: spacing.xs + 2,
-    maxWidth: 72,
+    maxWidth: 74,
     paddingHorizontal: 6,
     height: 20,
-    borderRadius: radii.xs + 2,
-    backgroundColor: 'rgba(0, 0, 0, 0.76)',
+    borderRadius: radii.sm - 2,
+    backgroundColor: 'rgba(10, 10, 12, 0.82)',
     borderWidth: layout.hairline,
-    borderColor: colors.border,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -237,7 +256,7 @@ const styles = StyleSheet.create({
   },
   scrimBottom: {
     flex: 2,
-    backgroundColor: 'rgba(0, 0, 0, 0.82)',
+    backgroundColor: 'rgba(0, 0, 0, 0.84)',
   },
   titleOverlay: {
     position: 'absolute',

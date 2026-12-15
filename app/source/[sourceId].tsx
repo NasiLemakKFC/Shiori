@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   FlatList,
   type ListRenderItemInfo,
-  Pressable,
   RefreshControl,
   StyleSheet,
   Text,
@@ -22,10 +21,15 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  AnimatedPanel,
+  AnimatedPressable,
+  AnimatedSegmentedControl,
+  type SegmentedOption,
+} from '../../src/components';
 import { saveCookies } from '../../src/db';
 import { CloudflareWebViewModal } from '../../src/features/cloudflare';
 import { CloudflareRequiredError, getSourceById } from '../../src/sources';
@@ -33,6 +37,21 @@ import { colors, layout, radii, spacing } from '../../src/theme/tokens';
 import type { MangaListResult, SourceManga } from '../../src/types/manga';
 
 type CatalogTab = 'popular' | 'latest';
+
+const CATALOG_TAB_OPTIONS: readonly SegmentedOption<CatalogTab>[] = [
+  {
+    value: 'popular',
+    label: 'Popular',
+    icon: 'flame-outline',
+    activeIcon: 'flame',
+  },
+  {
+    value: 'latest',
+    label: 'Latest',
+    icon: 'time-outline',
+    activeIcon: 'time',
+  },
+];
 
 const GRID_COLUMNS = 3;
 const GRID_GAP = 10;
@@ -60,13 +79,12 @@ const CatalogCard = React.memo<CatalogCardProps>(
     const coverHeight = Math.round(cardWidth / layout.coverAspectRatio);
 
     return (
-      <Pressable
+      <AnimatedPressable
         onPress={() => onPress(item)}
-        style={({ pressed }) => [
-          styles.card,
-          { width: cardWidth, height: coverHeight },
-          pressed && styles.cardPressed,
-        ]}
+        pressScale={0.96}
+        pressOpacity={0.9}
+        haptic="selection"
+        style={[styles.card, { width: cardWidth, height: coverHeight }]}
         accessibilityRole="button"
         accessibilityLabel={item.title}
       >
@@ -94,9 +112,9 @@ const CatalogCard = React.memo<CatalogCardProps>(
             {item.title}
           </Text>
         </View>
-      </Pressable>
+      </AnimatedPressable>
     );
-  }
+  },
 );
 
 CatalogCard.displayName = 'CatalogCard';
@@ -110,12 +128,14 @@ export default function SourceCatalogScreen() {
   const { width: screenWidth } = useWindowDimensions();
   const cardWidth = useMemo(() => {
     const totalGaps = GRID_GAP * (GRID_COLUMNS - 1);
-    return Math.floor((screenWidth - GRID_PADDING * 2 - totalGaps) / GRID_COLUMNS);
+    return Math.floor(
+      (screenWidth - GRID_PADDING * 2 - totalGaps) / GRID_COLUMNS,
+    );
   }, [screenWidth]);
 
   const imageHeaders = useMemo(
     () => (source ? source.getImageHeaders() : {}),
-    [source]
+    [source],
   );
 
   const [activeTab, setActiveTab] = useState<CatalogTab>('popular');
@@ -142,7 +162,7 @@ export default function SourceCatalogScreen() {
       targetPage: number,
       mode: 'initial' | 'refresh' | 'more',
       overrideTab?: CatalogTab,
-      overrideQuery?: string
+      overrideQuery?: string,
     ) => {
       if (!source) {
         setLoading(false);
@@ -206,7 +226,7 @@ export default function SourceCatalogScreen() {
             void fetchCatalogPage(targetPage, mode, tab, query);
           };
           setErrorMessage(
-            `Cloudflare verification required for ${source.name}.`
+            `Cloudflare verification required for ${source.name}.`,
           );
         } else {
           const message =
@@ -223,7 +243,7 @@ export default function SourceCatalogScreen() {
         }
       }
     },
-    [source, activeTab, submittedQuery]
+    [source, activeTab, submittedQuery],
   );
 
   // Initial load & reload on tab or submitted query change
@@ -239,17 +259,15 @@ export default function SourceCatalogScreen() {
       if (nextTab === activeTab && submittedQuery.length === 0) {
         return;
       }
-      void Haptics.selectionAsync();
       setSubmittedQuery('');
       setSearchDraft('');
       setSearchOpen(false);
       setActiveTab(nextTab);
     },
-    [activeTab, submittedQuery]
+    [activeTab, submittedQuery],
   );
 
   const handleToggleSearch = useCallback(() => {
-    void Haptics.selectionAsync();
     if (searchOpen) {
       setSearchOpen(false);
       if (submittedQuery.length > 0 || searchDraft.length > 0) {
@@ -293,7 +311,6 @@ export default function SourceCatalogScreen() {
 
   const handleOpenWebView = useCallback(() => {
     if (!source) return;
-    void Haptics.selectionAsync();
     setCfChallengeUrl(source.baseUrl);
     pendingRetryRef.current = () => {
       void fetchCatalogPage(1, 'refresh');
@@ -313,13 +330,12 @@ export default function SourceCatalogScreen() {
         retry();
       }
     },
-    [source]
+    [source],
   );
 
   const handleOpenManga = useCallback(
     (item: SourceManga) => {
       if (!source) return;
-      void Haptics.selectionAsync();
       router.push({
         pathname: '/manga/[sourceId]/[mangaId]',
         params: {
@@ -331,7 +347,7 @@ export default function SourceCatalogScreen() {
         },
       });
     },
-    [source]
+    [source],
   );
 
   const keyExtractor = useCallback((item: SourceManga) => item.id, []);
@@ -345,7 +361,7 @@ export default function SourceCatalogScreen() {
         onPress={handleOpenManga}
       />
     ),
-    [cardWidth, imageHeaders, handleOpenManga]
+    [cardWidth, imageHeaders, handleOpenManga],
   );
 
   const renderFooter = useCallback(() => {
@@ -378,15 +394,14 @@ export default function SourceCatalogScreen() {
           <Text style={styles.emptySubtitle}>
             No installed source matches “{sourceId}”.
           </Text>
-          <Pressable
+          <AnimatedPressable
             onPress={() => router.back()}
-            style={({ pressed }) => [
-              styles.primaryButton,
-              pressed && styles.pressed,
-            ]}
+            pressScale={0.95}
+            haptic="selection"
+            style={styles.primaryButton}
           >
             <Text style={styles.primaryButtonText}>Go Back</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
       </View>
     );
@@ -405,13 +420,12 @@ export default function SourceCatalogScreen() {
               { paddingTop: insets.top + spacing.xs },
             ]}
           >
-            <Pressable
+            <AnimatedPressable
               onPress={() => router.back()}
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.9}
+              haptic="selection"
+              style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Back"
             >
@@ -420,7 +434,7 @@ export default function SourceCatalogScreen() {
                 size={24}
                 color={colors.textPrimary}
               />
-            </Pressable>
+            </AnimatedPressable>
 
             {searchOpen ? (
               <View style={styles.searchFieldWrap}>
@@ -442,9 +456,12 @@ export default function SourceCatalogScreen() {
                   style={styles.searchInput}
                 />
                 {searchDraft.length > 0 ? (
-                  <Pressable
+                  <AnimatedPressable
                     onPress={handleClearSearch}
                     hitSlop={layout.hitSlop}
+                    pressScale={0.88}
+                    haptic="selection"
+                    accessibilityRole="button"
                     accessibilityLabel="Clear search"
                   >
                     <Ionicons
@@ -452,7 +469,7 @@ export default function SourceCatalogScreen() {
                       size={17}
                       color={colors.textTertiary}
                     />
-                  </Pressable>
+                  </AnimatedPressable>
                 ) : null}
               </View>
             ) : (
@@ -466,13 +483,12 @@ export default function SourceCatalogScreen() {
               </View>
             )}
 
-            <Pressable
+            <AnimatedPressable
               onPress={handleToggleSearch}
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.9}
+              haptic="selection"
+              style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel={searchOpen ? 'Close search' : 'Search source'}
             >
@@ -481,15 +497,14 @@ export default function SourceCatalogScreen() {
                 size={21}
                 color={colors.textPrimary}
               />
-            </Pressable>
+            </AnimatedPressable>
 
-            <Pressable
+            <AnimatedPressable
               onPress={handleOpenWebView}
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.9}
+              haptic="selection"
+              style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Open site in WebView"
             >
@@ -498,161 +513,125 @@ export default function SourceCatalogScreen() {
                 size={21}
                 color={colors.accent}
               />
-            </Pressable>
+            </AnimatedPressable>
           </View>
 
-          {/* Segmented Control or Active Search Banner */}
+          {/* Animated Segmented Control or Active Search Banner */}
           {submittedQuery.length > 0 ? (
             <View style={styles.activeQueryBar}>
               <Text style={styles.activeQueryText} numberOfLines={1}>
                 Results for “{submittedQuery}”
               </Text>
-              <Pressable onPress={handleClearSearch} hitSlop={layout.hitSlop}>
+              <AnimatedPressable
+                onPress={handleClearSearch}
+                hitSlop={layout.hitSlop}
+                pressScale={0.92}
+                haptic="selection"
+                accessibilityRole="button"
+                accessibilityLabel="Clear search query"
+              >
                 <Text style={styles.clearLink}>Clear</Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
           ) : (
             <View style={styles.segmentContainer}>
-              <View style={styles.segmentTrack}>
-                <Pressable
-                  onPress={() => handleSelectTab('popular')}
-                  style={[
-                    styles.segmentButton,
-                    activeTab === 'popular' && styles.segmentButtonActive,
-                  ]}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeTab === 'popular' }}
-                >
-                  <Ionicons
-                    name="flame-outline"
-                    size={15}
-                    color={
-                      activeTab === 'popular'
-                        ? colors.textPrimary
-                        : colors.textSecondary
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.segmentText,
-                      activeTab === 'popular' && styles.segmentTextActive,
-                    ]}
-                  >
-                    Popular
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => handleSelectTab('latest')}
-                  style={[
-                    styles.segmentButton,
-                    activeTab === 'latest' && styles.segmentButtonActive,
-                  ]}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeTab === 'latest' }}
-                >
-                  <Ionicons
-                    name="time-outline"
-                    size={15}
-                    color={
-                      activeTab === 'latest'
-                        ? colors.textPrimary
-                        : colors.textSecondary
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.segmentText,
-                      activeTab === 'latest' && styles.segmentTextActive,
-                    ]}
-                  >
-                    Latest
-                  </Text>
-                </Pressable>
-              </View>
+              <AnimatedSegmentedControl<CatalogTab>
+                options={CATALOG_TAB_OPTIONS}
+                value={activeTab}
+                onChange={handleSelectTab}
+                accentColor={colors.accent}
+                size="sm"
+              />
             </View>
           )}
         </BlurView>
       </View>
 
-      {/* Catalog Grid / States */}
-      {loading && items.length === 0 ? (
-        <View style={styles.centerState}>
-          <ActivityIndicator size="large" color={colors.accent} />
-          <Text style={styles.loadingText}>Loading {source.name}...</Text>
-        </View>
-      ) : errorMessage && items.length === 0 ? (
-        <View style={styles.centerState}>
-          <Ionicons
-            name="alert-circle-outline"
-            size={42}
-            color={colors.danger}
-          />
-          <Text style={styles.emptyTitle}>Couldn’t load catalog</Text>
-          <Text style={styles.emptySubtitle}>{errorMessage}</Text>
-          <View style={styles.errorActions}>
-            <Pressable
-              onPress={() => void fetchCatalogPage(1, 'initial')}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons name="refresh" size={16} color={colors.textPrimary} />
-              <Text style={styles.primaryButtonText}>Retry</Text>
-            </Pressable>
-            <Pressable
-              onPress={handleOpenWebView}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={16}
-                color={colors.accent}
-              />
-              <Text style={styles.secondaryButtonText}>WebView</Text>
-            </Pressable>
+      {/* Smoothly Transitioning Catalog Grid / States */}
+      <AnimatedPanel
+        transitionKey={`${activeTab}:${submittedQuery}`}
+        style={styles.panelContainer}
+      >
+        {loading && items.length === 0 ? (
+          <View style={styles.centerState}>
+            <ActivityIndicator size="large" color={colors.accent} />
+            <Text style={styles.loadingText}>Loading {source.name}...</Text>
           </View>
-        </View>
-      ) : (
-        <FlatList
-          data={items}
-          renderItem={renderItem}
-          keyExtractor={keyExtractor}
-          numColumns={GRID_COLUMNS}
-          columnWrapperStyle={styles.columnWrapper}
-          contentContainerStyle={styles.gridContent}
-          showsVerticalScrollIndicator={false}
-          onEndReached={handleEndReached}
-          onEndReachedThreshold={0.4}
-          ListFooterComponent={renderFooter}
-          ListEmptyComponent={
-            <View style={styles.centerState}>
-              <Ionicons
-                name="search-outline"
-                size={40}
-                color={colors.textTertiary}
-              />
-              <Text style={styles.emptyTitle}>No series found</Text>
-              <Text style={styles.emptySubtitle}>
-                {submittedQuery
-                  ? `No matches for “${submittedQuery}” on ${source.name}.`
-                  : `Nothing returned by ${source.name} yet.`}
-              </Text>
-            </View>
-          }
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={colors.accent}
+        ) : errorMessage && items.length === 0 ? (
+          <View style={styles.centerState}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={42}
+              color={colors.danger}
             />
-          }
-        />
-      )}
+            <Text style={styles.emptyTitle}>Couldn’t load catalog</Text>
+            <Text style={styles.emptySubtitle}>{errorMessage}</Text>
+            <View style={styles.errorActions}>
+              <AnimatedPressable
+                onPress={() => void fetchCatalogPage(1, 'initial')}
+                pressScale={0.95}
+                haptic="light"
+                style={styles.primaryButton}
+              >
+                <Ionicons
+                  name="refresh"
+                  size={16}
+                  color={colors.textPrimary}
+                />
+                <Text style={styles.primaryButtonText}>Retry</Text>
+              </AnimatedPressable>
+              <AnimatedPressable
+                onPress={handleOpenWebView}
+                pressScale={0.95}
+                haptic="selection"
+                style={styles.secondaryButton}
+              >
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={16}
+                  color={colors.accent}
+                />
+                <Text style={styles.secondaryButtonText}>WebView</Text>
+              </AnimatedPressable>
+            </View>
+          </View>
+        ) : (
+          <FlatList
+            data={items}
+            renderItem={renderItem}
+            keyExtractor={keyExtractor}
+            numColumns={GRID_COLUMNS}
+            columnWrapperStyle={styles.columnWrapper}
+            contentContainerStyle={styles.gridContent}
+            showsVerticalScrollIndicator={false}
+            onEndReached={handleEndReached}
+            onEndReachedThreshold={0.4}
+            ListFooterComponent={renderFooter}
+            ListEmptyComponent={
+              <View style={styles.centerState}>
+                <Ionicons
+                  name="search-outline"
+                  size={40}
+                  color={colors.textTertiary}
+                />
+                <Text style={styles.emptyTitle}>No series found</Text>
+                <Text style={styles.emptySubtitle}>
+                  {submittedQuery
+                    ? `No matches for “${submittedQuery}” on ${source.name}.`
+                    : `Nothing returned by ${source.name} yet.`}
+                </Text>
+              </View>
+            }
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.accent}
+              />
+            }
+          />
+        )}
+      </AnimatedPanel>
 
       {/* Built-in Cloudflare WebView Modal */}
       <CloudflareWebViewModal
@@ -677,6 +656,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.canvas,
   },
+  panelContainer: {
+    flex: 1,
+  },
   headerWrapper: {
     borderBottomWidth: layout.hairline,
     borderBottomColor: colors.border,
@@ -698,9 +680,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.65,
   },
   titleBlock: {
     flex: 1,
@@ -739,34 +718,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: GRID_PADDING,
     paddingBottom: spacing.sm + 2,
   },
-  segmentTrack: {
-    flexDirection: 'row',
-    backgroundColor: colors.card,
-    borderRadius: radii.md,
-    padding: 3,
-    borderWidth: layout.hairline,
-    borderColor: colors.border,
-  },
-  segmentButton: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingVertical: 7,
-    borderRadius: radii.sm + 2,
-  },
-  segmentButtonActive: {
-    backgroundColor: colors.accent,
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  segmentTextActive: {
-    color: colors.textPrimary,
-  },
   activeQueryBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -798,11 +749,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: colors.card,
     borderWidth: layout.hairline,
-    borderColor: colors.borderSubtle,
-  },
-  cardPressed: {
-    opacity: 0.78,
-    transform: [{ scale: 0.98 }],
+    borderColor: 'rgba(255, 255, 255, 0.09)',
   },
   cardImage: {
     width: '100%',

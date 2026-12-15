@@ -4,7 +4,6 @@ import {
   Alert,
   FlatList,
   type ListRenderItemInfo,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -18,12 +17,33 @@ import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, {
+  interpolate,
+  type SharedValue,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
+import {
+  AddToLibraryModal,
+  AnimatedPressable,
+  AnimatedSegmentedControl,
+  LAYOUT_SPRING,
+  SPRING_GENTLE,
+  TIMING_FAST,
+  type SegmentedOption,
+} from '../../../src/components';
 import {
   getChapters as getStoredChapters,
   getManga as getStoredManga,
+  getMangaCategoryIds,
+  makeMangaKey,
   markChapterRead,
   saveCookies,
+  setInLibrary,
   upsertChapters,
   upsertManga,
   type UpsertMangaInput,
@@ -33,11 +53,27 @@ import { CloudflareRequiredError, getSourceById } from '../../../src/sources';
 import { useLibraryStore, useVaultStore } from '../../../src/store';
 import { colors, layout, radii, spacing } from '../../../src/theme/tokens';
 import type {
+  Category,
   Chapter,
   LibraryManga,
   MangaDetails,
   MangaStatus,
 } from '../../../src/types/manga';
+
+type ChapterSortOrder = 'desc' | 'asc';
+
+const CHAPTER_SORT_OPTIONS: readonly SegmentedOption<ChapterSortOrder>[] = [
+  {
+    value: 'desc',
+    label: 'Newest',
+    icon: 'arrow-down',
+  },
+  {
+    value: 'asc',
+    label: 'Oldest',
+    icon: 'arrow-up',
+  },
+];
 
 function readEncodedParam(raw: string | string[] | undefined): string {
   const val = Array.isArray(raw) ? raw[0] : raw;
@@ -111,7 +147,7 @@ function formatChapterDate(chapter: Chapter): string {
 
 function mergeChapters(
   liveChapters: Chapter[],
-  storedChapters: Chapter[]
+  storedChapters: Chapter[],
 ): Chapter[] {
   const storedById = new Map<string, Chapter>();
   for (const ch of storedChapters) {
@@ -140,14 +176,19 @@ function mergeChapters(
   });
 }
 
+function ChapterDivider() {
+  return <View style={styles.chapterDivider} />;
+}
+
 interface ChapterRowProps {
   chapter: Chapter;
+  transitionProgress: SharedValue<number>;
   onPress: (chapter: Chapter) => void;
   onLongPress: (chapter: Chapter) => void;
 }
 
 const ChapterRow = React.memo<ChapterRowProps>(
-  ({ chapter, onPress, onLongPress }) => {
+  ({ chapter, transitionProgress, onPress, onLongPress }) => {
     const isRead = Boolean(chapter.isRead);
     const isLocked = Boolean(chapter.isLocked);
     const lastPage = chapter.lastPageRead ?? 0;
@@ -155,81 +196,91 @@ const ChapterRow = React.memo<ChapterRowProps>(
     const showProgress = !isRead && !isLocked && lastPage > 0;
     const dateLabel = formatChapterDate(chapter);
 
+    const rowTransitionStyle = useAnimatedStyle(() => ({
+      opacity: interpolate(transitionProgress.value, [0, 1], [0.25, 1]),
+      transform: [
+        { translateY: interpolate(transitionProgress.value, [0, 1], [5, 0]) },
+      ],
+    }));
+
     return (
-      <Pressable
-        onPress={() => onPress(chapter)}
-        onLongPress={() => onLongPress(chapter)}
-        delayLongPress={320}
-        style={({ pressed }) => [
-          styles.chapterRow,
-          pressed && styles.chapterRowPressed,
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel={chapter.title}
-      >
-        <View style={styles.chapterMain}>
-          <View style={styles.chapterTitleLine}>
-            {isLocked ? (
-              <Ionicons
-                name="lock-closed"
-                size={14}
-                color={colors.warning}
-                style={styles.chapterInlineIcon}
-              />
-            ) : isRead ? (
-              <Ionicons
-                name="checkmark-circle"
-                size={15}
-                color={colors.textMuted}
-                style={styles.chapterInlineIcon}
-              />
-            ) : null}
+      <Animated.View style={rowTransitionStyle}>
+        <AnimatedPressable
+          onPress={() => onPress(chapter)}
+          onLongPress={() => onLongPress(chapter)}
+          delayLongPress={320}
+          pressScale={0.985}
+          pressOpacity={0.85}
+          haptic={isLocked ? 'none' : 'selection'}
+          longPressHaptic={isLocked ? 'none' : 'light'}
+          style={styles.chapterRow}
+          accessibilityRole="button"
+          accessibilityLabel={chapter.title}
+        >
+          <View style={styles.chapterMain}>
+            <View style={styles.chapterTitleLine}>
+              {isLocked ? (
+                <Ionicons
+                  name="lock-closed"
+                  size={14}
+                  color={colors.warning}
+                  style={styles.chapterInlineIcon}
+                />
+              ) : isRead ? (
+                <Ionicons
+                  name="checkmark-circle"
+                  size={15}
+                  color={colors.textMuted}
+                  style={styles.chapterInlineIcon}
+                />
+              ) : null}
 
-            <Text
-              style={[
-                styles.chapterTitle,
-                (isRead || isLocked) && styles.chapterTitleDimmed,
-              ]}
-              numberOfLines={1}
-            >
-              {chapter.title || `Chapter ${chapter.chapterNumber}`}
-            </Text>
-          </View>
+              <Text
+                style={[
+                  styles.chapterTitle,
+                  (isRead || isLocked) && styles.chapterTitleDimmed,
+                ]}
+                numberOfLines={1}
+              >
+                {chapter.title || `Chapter ${chapter.chapterNumber}`}
+              </Text>
+            </View>
 
-          <View style={styles.chapterMetaLine}>
-            {dateLabel ? (
-              <Text style={styles.chapterMetaText} numberOfLines={1}>
-                {dateLabel}
-              </Text>
-            ) : null}
-            {chapter.scanlator ? (
-              <Text style={styles.chapterMetaText} numberOfLines={1}>
-                {dateLabel ? ` · ${chapter.scanlator}` : chapter.scanlator}
-              </Text>
-            ) : null}
-            {isLocked ? (
-              <View style={styles.lockedPill}>
-                <Text style={styles.lockedPillText}>Locked</Text>
-              </View>
-            ) : showProgress ? (
-              <View style={styles.progressPill}>
-                <Text style={styles.progressPillText}>
-                  Page {lastPage + 1}
-                  {totalPages > 0 ? ` / ${totalPages}` : ''}
+            <View style={styles.chapterMetaLine}>
+              {dateLabel ? (
+                <Text style={styles.chapterMetaText} numberOfLines={1}>
+                  {dateLabel}
                 </Text>
-              </View>
-            ) : null}
+              ) : null}
+              {chapter.scanlator ? (
+                <Text style={styles.chapterMetaText} numberOfLines={1}>
+                  {dateLabel ? ` · ${chapter.scanlator}` : chapter.scanlator}
+                </Text>
+              ) : null}
+              {isLocked ? (
+                <View style={styles.lockedPill}>
+                  <Text style={styles.lockedPillText}>Locked</Text>
+                </View>
+              ) : showProgress ? (
+                <View style={styles.progressPill}>
+                  <Text style={styles.progressPillText}>
+                    Page {lastPage + 1}
+                    {totalPages > 0 ? ` / ${totalPages}` : ''}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
           </View>
-        </View>
 
-        <Ionicons
-          name={isLocked ? 'lock-closed-outline' : 'chevron-forward'}
-          size={16}
-          color={isLocked ? colors.warning : colors.textMuted}
-        />
-      </Pressable>
+          <Ionicons
+            name={isLocked ? 'lock-closed-outline' : 'chevron-forward'}
+            size={16}
+            color={isLocked ? colors.warning : colors.textMuted}
+          />
+        </AnimatedPressable>
+      </Animated.View>
     );
-  }
+  },
 );
 
 ChapterRow.displayName = 'ChapterRow';
@@ -249,17 +300,34 @@ export default function MangaDetailScreen() {
   const initialCoverUrl = readPlainParam(params.coverUrl);
   const initialUrl = readPlainParam(params.url);
 
+  const mangaKey = useMemo(
+    () => (sourceId && mangaId ? makeMangaKey(sourceId, mangaId) : ''),
+    [sourceId, mangaId],
+  );
+
   const source = useMemo(() => getSourceById(sourceId), [sourceId]);
   const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
+
   const isVaultUnlocked = useVaultStore((s) => s.isUnlocked);
-  const isPinConfigured = useVaultStore((s) => s.isPinConfigured);
+  const authModalVisible = useVaultStore((s) => s.authModalVisible);
+  const toggleVaultView = useVaultStore((s) => s.toggleVaultView);
+
+  const normalCategories = useLibraryStore((s) => s.normalCategories);
+  const privateCategories = useLibraryStore((s) => s.privateCategories);
+  const loadLibrary = useLibraryStore((s) => s.loadLibrary);
+  const createCategory = useLibraryStore((s) => s.createCategory);
+  const assignCategories = useLibraryStore((s) => s.assignCategories);
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const moveToVault = useLibraryStore((s) => s.moveToVault);
 
   const imageHeaders = useMemo(
     () => (source ? source.getImageHeaders() : {}),
-    [source]
+    [source],
   );
 
   const [storedManga, setStoredManga] = useState<LibraryManga | null>(null);
+  const [assignedCategoryIds, setAssignedCategoryIds] = useState<string[]>([]);
   const [liveDetails, setLiveDetails] = useState<MangaDetails | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [loading, setLoading] = useState(true);
@@ -267,28 +335,115 @@ export default function MangaDetailScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [descExpanded, setDescExpanded] = useState(false);
-  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [sortOrder, setSortOrder] = useState<ChapterSortOrder>('desc');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [libraryModalVisible, setLibraryModalVisible] = useState(false);
+  const [libraryModalInitialPrivate, setLibraryModalInitialPrivate] =
+    useState(false);
+  const reopenModalAfterUnlockRef = useRef(false);
+  const reopenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const authOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockedSaveAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  useEffect(() => {
+    return () => {
+      if (reopenTimerRef.current !== null) {
+        clearTimeout(reopenTimerRef.current);
+        reopenTimerRef.current = null;
+      }
+      if (authOpenTimerRef.current !== null) {
+        clearTimeout(authOpenTimerRef.current);
+        authOpenTimerRef.current = null;
+      }
+      if (lockedSaveAlertTimerRef.current !== null) {
+        clearTimeout(lockedSaveAlertTimerRef.current);
+        lockedSaveAlertTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [cfModalVisible, setCfModalVisible] = useState(false);
   const [cfChallengeUrl, setCfChallengeUrl] = useState('');
   const pendingRetryRef = useRef<(() => void) | null>(null);
   const liveChaptersRef = useRef<Chapter[]>([]);
 
+  // Smooth chapter list transition when toggling sort order or unread filter
+  const chapterTransition = useSharedValue(1);
+  const hasInitializedChapterListRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasInitializedChapterListRef.current) {
+      hasInitializedChapterListRef.current = true;
+      return;
+    }
+    chapterTransition.value = 0;
+    chapterTransition.value = reducedMotion
+      ? withTiming(1, TIMING_FAST)
+      : withSpring(1, SPRING_GENTLE);
+  }, [sortOrder, unreadOnly, reducedMotion, chapterTransition]);
+
   const loadLocalSnapshot = useCallback(async () => {
-    if (!sourceId || !mangaId) return;
-    const [dbManga, dbChapters] = await Promise.all([
+    if (!sourceId || !mangaId || !mangaKey) return;
+    const vaultOpen = useVaultStore.getState().isUnlocked;
+    const [dbManga, dbChapters, dbCategoryIds] = await Promise.all([
       getStoredManga(sourceId, mangaId),
       getStoredChapters(sourceId, mangaId),
+      getMangaCategoryIds(mangaKey),
+      loadLibrary(false),
+      vaultOpen ? loadLibrary(true) : Promise.resolve(),
     ]);
     if (dbManga) {
       setStoredManga(dbManga);
     }
+    setAssignedCategoryIds(dbCategoryIds);
     if (dbChapters.length > 0 || liveChaptersRef.current.length > 0) {
       setChapters(mergeChapters(liveChaptersRef.current, dbChapters));
     }
-  }, [sourceId, mangaId]);
+  }, [sourceId, mangaId, mangaKey, loadLibrary]);
+
+  // Reload private categories & seamlessly reopen AddToLibraryModal if unlocked from inside it
+  useEffect(() => {
+    if (!isVaultUnlocked) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      await loadLibrary(true);
+      if (cancelled) return;
+      if (mangaKey) {
+        const ids = await getMangaCategoryIds(mangaKey);
+        if (cancelled) return;
+        setAssignedCategoryIds(ids);
+      }
+      if (reopenModalAfterUnlockRef.current) {
+        reopenModalAfterUnlockRef.current = false;
+        setLibraryModalInitialPrivate(true);
+        if (reopenTimerRef.current !== null) {
+          clearTimeout(reopenTimerRef.current);
+        }
+        // Wait for VaultAuthModal's native <Modal> exit animation (~175ms) to finish unmounting on iOS
+        reopenTimerRef.current = setTimeout(() => {
+          reopenTimerRef.current = null;
+          if (!cancelled) {
+            setLibraryModalVisible(true);
+          }
+        }, 240);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isVaultUnlocked, loadLibrary, mangaKey]);
+
+  useEffect(() => {
+    if (!authModalVisible && !isVaultUnlocked && reopenModalAfterUnlockRef.current) {
+      reopenModalAfterUnlockRef.current = false;
+    }
+  }, [authModalVisible, isVaultUnlocked]);
 
   const fetchLive = useCallback(
     async (mode: 'initial' | 'refresh') => {
@@ -329,11 +484,15 @@ export default function MangaDetailScreen() {
         });
 
         await upsertChapters(source.id, mangaId, fetchedChapters);
-        const mergedStoredChapters = await getStoredChapters(source.id, mangaId);
-        const refreshedManga =
-          (await getStoredManga(source.id, mangaId)) ?? savedManga;
+        const [mergedStoredChapters, refreshedManga, dbCategoryIds] =
+          await Promise.all([
+            getStoredChapters(source.id, mangaId),
+            getStoredManga(source.id, mangaId),
+            mangaKey ? getMangaCategoryIds(mangaKey) : Promise.resolve([]),
+          ]);
 
-        setStoredManga(refreshedManga);
+        setStoredManga(refreshedManga ?? savedManga);
+        setAssignedCategoryIds(dbCategoryIds);
         setChapters(mergeChapters(fetchedChapters, mergedStoredChapters));
         setErrorMessage(null);
       } catch (err) {
@@ -344,7 +503,7 @@ export default function MangaDetailScreen() {
             void fetchLive(mode);
           };
           setErrorMessage(
-            `Cloudflare verification required for ${source.name}.`
+            `Cloudflare verification required for ${source.name}.`,
           );
         } else {
           const message =
@@ -358,7 +517,7 @@ export default function MangaDetailScreen() {
         setRefreshing(false);
       }
     },
-    [source, mangaId, initialTitle, initialCoverUrl, initialUrl]
+    [source, mangaId, mangaKey, initialTitle, initialCoverUrl, initialUrl],
   );
 
   // Initial local hydrate + live fetch
@@ -367,11 +526,11 @@ export default function MangaDetailScreen() {
     void fetchLive('initial');
   }, [loadLocalSnapshot, fetchLive]);
 
-  // Refresh stored read progress whenever returning from the Reader screen
+  // Refresh stored read progress & category assignments whenever returning to this screen
   useFocusEffect(
     useCallback(() => {
       void loadLocalSnapshot();
-    }, [loadLocalSnapshot])
+    }, [loadLocalSnapshot]),
   );
 
   // Resolved display metadata (live -> stored -> route params)
@@ -394,6 +553,15 @@ export default function MangaDetailScreen() {
 
   const inLibrary = storedManga?.inLibrary ?? false;
   const isPrivate = storedManga?.isPrivate ?? false;
+
+  const assignedCategories = useMemo<Category[]>(() => {
+    if (!inLibrary || assignedCategoryIds.length === 0) return [];
+    const pool = isPrivate ? privateCategories : normalCategories;
+    const byId = new Map(pool.map((c) => [c.id, c]));
+    return assignedCategoryIds
+      .map((id) => byId.get(id))
+      .filter((c): c is Category => Boolean(c));
+  }, [inLibrary, assignedCategoryIds, isPrivate, privateCategories, normalCategories]);
 
   const buildUpsertPayload = useCallback((): UpsertMangaInput => {
     return {
@@ -422,73 +590,170 @@ export default function MangaDetailScreen() {
     displayStatus,
   ]);
 
-  const handleToggleLibrary = useCallback(async () => {
-    if (actionBusy || !sourceId || !mangaId) return;
-    setActionBusy(true);
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    try {
-      const updated = await useLibraryStore
-        .getState()
-        .toggleFavorite(buildUpsertPayload(), isVaultUnlocked);
-      if (updated) {
-        setStoredManga(updated);
-      }
-    } finally {
-      setActionBusy(false);
-    }
-  }, [actionBusy, sourceId, mangaId, buildUpsertPayload, isVaultUnlocked]);
+  const openLibraryModal = useCallback(
+    async (preferredPrivate?: boolean) => {
+      if (actionBusy || !sourceId || !mangaId) return;
+      const vaultOpen = useVaultStore.getState().isUnlocked;
+      const targetPrivate =
+        preferredPrivate !== undefined
+          ? preferredPrivate
+          : inLibrary
+            ? isPrivate
+            : false;
 
-  const handleTogglePrivate = useCallback(async () => {
-    if (actionBusy || !sourceId || !mangaId) return;
+      // Ensure categories are populated before showing the mandatory picker
+      await Promise.all([
+        loadLibrary(false),
+        vaultOpen ? loadLibrary(true) : Promise.resolve(),
+      ]);
+
+      setLibraryModalInitialPrivate(targetPrivate);
+      setLibraryModalVisible(true);
+    },
+    [actionBusy, sourceId, mangaId, inLibrary, isPrivate, loadLibrary],
+  );
+
+  const handleConfirmLibrary = useCallback(
+    async ({
+      isPrivate: targetIsPrivate,
+      categoryIds,
+    }: {
+      isPrivate: boolean;
+      categoryIds: string[];
+    }) => {
+      if (!sourceId || !mangaId || !mangaKey) return;
+      setActionBusy(true);
+      try {
+        // 1. Ensure the manga exists in SQLite with latest metadata
+        const existingBefore = await getStoredManga(sourceId, mangaId);
+        await upsertManga(buildUpsertPayload());
+
+        const wasInLibrary = existingBefore?.inLibrary ?? false;
+        const wasPrivate = existingBefore?.isPrivate ?? false;
+
+        // 2. Save to library & keep privacy + reading_history atomically isolated
+        if (!wasInLibrary) {
+          await toggleFavorite(buildUpsertPayload(), targetIsPrivate);
+        } else {
+          await setInLibrary(sourceId, mangaId, true, targetIsPrivate);
+        }
+
+        if (wasPrivate !== targetIsPrivate) {
+          await moveToVault(sourceId, mangaId, targetIsPrivate);
+        }
+
+        // 3. Assign selected categories/tags immediately
+        await assignCategories(mangaKey, categoryIds);
+
+        // 4. Sync library store + refresh local manga & assigned category IDs
+        const vaultOpen = useVaultStore.getState().isUnlocked;
+        await Promise.all([
+          loadLibrary(false),
+          vaultOpen ? loadLibrary(true) : Promise.resolve(),
+        ]);
+
+        const [refreshedManga, refreshedCategoryIds] = await Promise.all([
+          getStoredManga(sourceId, mangaId),
+          getMangaCategoryIds(mangaKey),
+        ]);
+
+        if (targetIsPrivate && !vaultOpen) {
+          // Dismiss AddToLibraryModal cleanly before privacy guard takes over on iOS
+          setLibraryModalVisible(false);
+        }
+
+        if (refreshedManga) {
+          setStoredManga(refreshedManga);
+        }
+        setAssignedCategoryIds(refreshedCategoryIds);
+
+        if (targetIsPrivate && !vaultOpen) {
+          if (lockedSaveAlertTimerRef.current !== null) {
+            clearTimeout(lockedSaveAlertTimerRef.current);
+          }
+          lockedSaveAlertTimerRef.current = setTimeout(() => {
+            lockedSaveAlertTimerRef.current = null;
+            Alert.alert(
+              'Saved to Private Vault',
+              'This series and its reading history are now hidden inside your locked Private Vault.',
+              [{ text: 'OK', onPress: () => router.back() }],
+            );
+          }, 260);
+        }
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [
+      sourceId,
+      mangaId,
+      mangaKey,
+      buildUpsertPayload,
+      toggleFavorite,
+      moveToVault,
+      assignCategories,
+      loadLibrary,
+    ],
+  );
+
+  const handleCreateCategory = useCallback(
+    async (name: string, targetIsPrivate: boolean): Promise<Category | null> => {
+      return createCategory(name, targetIsPrivate);
+    },
+    [createCategory],
+  );
+
+  const handleRemoveFromLibrary = useCallback(async () => {
+    if (!sourceId || !mangaId || !mangaKey) return;
     setActionBusy(true);
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      // Ensure manga exists in SQLite first
-      if (!storedManga) {
-        await upsertManga({
-          ...buildUpsertPayload(),
-          inLibrary: true,
-          isPrivate: false,
-        });
+      const updated = await setInLibrary(sourceId, mangaId, false);
+      await assignCategories(mangaKey, []);
+
+      const vaultOpen = useVaultStore.getState().isUnlocked;
+      await Promise.all([
+        loadLibrary(false),
+        vaultOpen ? loadLibrary(true) : Promise.resolve(),
+      ]);
+
+      const refreshedManga =
+        (await getStoredManga(sourceId, mangaId)) ?? updated;
+      if (refreshedManga) {
+        setStoredManga(refreshedManga);
       }
-      const nextPrivate = !isPrivate;
-      // Moving into vault ensures it is also saved in library so it's findable inside Private Vault
-      if (nextPrivate && !inLibrary) {
-        await upsertManga({
-          ...buildUpsertPayload(),
-          inLibrary: true,
-        });
-      }
-      const updated = await useLibraryStore
-        .getState()
-        .moveToVault(sourceId, mangaId, nextPrivate);
-      if (updated) {
-        setStoredManga(updated);
-      }
-      if (nextPrivate && !isVaultUnlocked) {
-        Alert.alert(
-          'Moved to Private Vault',
-          'This series and its reading history are now hidden inside your locked Private Vault.',
-          [{ text: 'OK', onPress: () => router.back() }]
-        );
-      }
+      setAssignedCategoryIds([]);
     } finally {
       setActionBusy(false);
     }
-  }, [
-    actionBusy,
-    sourceId,
-    mangaId,
-    storedManga,
-    buildUpsertPayload,
-    isPrivate,
-    inLibrary,
-    isVaultUnlocked,
-  ]);
+  }, [sourceId, mangaId, mangaKey, assignCategories, loadLibrary]);
+
+  const handleRequestUnlockVault = useCallback(() => {
+    const { hasActiveSession, sessionExpiresAt } = useVaultStore.getState();
+    const hasWarmSession =
+      hasActiveSession &&
+      sessionExpiresAt !== null &&
+      Date.now() < sessionExpiresAt;
+
+    if (hasWarmSession) {
+      // Warm quick-switch session: unlock instantly in-place without closing AddToLibraryModal
+      toggleVaultView();
+      return;
+    }
+
+    reopenModalAfterUnlockRef.current = true;
+    setLibraryModalVisible(false);
+    if (authOpenTimerRef.current !== null) {
+      clearTimeout(authOpenTimerRef.current);
+    }
+    // Allow AnimatedSheet modal to finish dismissing before presenting VaultAuthModal on iOS
+    authOpenTimerRef.current = setTimeout(() => {
+      authOpenTimerRef.current = null;
+      toggleVaultView();
+    }, 240);
+  }, [toggleVaultView]);
 
   const handleOpenWebView = useCallback(() => {
     if (!source) return;
-    void Haptics.selectionAsync();
     setCfChallengeUrl(displayUrl || source.baseUrl);
     pendingRetryRef.current = () => {
       void fetchLive('refresh');
@@ -508,7 +773,7 @@ export default function MangaDetailScreen() {
         retry();
       }
     },
-    [source]
+    [source],
   );
 
   // Sort & filter chapters
@@ -519,7 +784,7 @@ export default function MangaDetailScreen() {
     return [...filtered].sort((a, b) =>
       sortOrder === 'desc'
         ? b.chapterNumber - a.chapterNumber
-        : a.chapterNumber - b.chapterNumber
+        : a.chapterNumber - b.chapterNumber,
     );
   }, [chapters, unreadOnly, sortOrder]);
 
@@ -536,7 +801,7 @@ export default function MangaDetailScreen() {
         (ch) =>
           ch.id === storedManga.lastReadChapterId &&
           !ch.isRead &&
-          (ch.lastPageRead ?? 0) > 0
+          (ch.lastPageRead ?? 0) > 0,
       );
       if (lastRead) {
         return {
@@ -551,7 +816,7 @@ export default function MangaDetailScreen() {
     const firstUnread = asc.find((ch) => !ch.isRead);
     if (firstUnread) {
       const hasAnyRead = asc.some(
-        (ch) => ch.isRead || (ch.lastPageRead ?? 0) > 0
+        (ch) => ch.isRead || (ch.lastPageRead ?? 0) > 0,
       );
       return {
         chapter: firstUnread,
@@ -577,22 +842,21 @@ export default function MangaDetailScreen() {
     (chapter: Chapter, initialPageOverride?: number) => {
       if (chapter.isLocked) {
         void Haptics.notificationAsync(
-          Haptics.NotificationFeedbackType.Warning
+          Haptics.NotificationFeedbackType.Warning,
         );
         Alert.alert(
           'Locked Chapter',
-          'This chapter is currently paywalled / early access on the source site.'
+          'This chapter is currently paywalled / early access on the source site.',
         );
         return;
       }
 
-      void Haptics.selectionAsync();
       const startPage =
         typeof initialPageOverride === 'number'
           ? initialPageOverride
           : chapter.isRead
-          ? 0
-          : chapter.lastPageRead ?? 0;
+            ? 0
+            : chapter.lastPageRead ?? 0;
 
       router.push({
         pathname: '/reader/[sourceId]/[mangaId]/[chapterId]',
@@ -604,22 +868,21 @@ export default function MangaDetailScreen() {
         },
       });
     },
-    [sourceId, mangaId]
+    [sourceId, mangaId],
   );
 
   const handleToggleChapterRead = useCallback(
     async (chapter: Chapter) => {
       if (chapter.isLocked) return;
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       const nextRead = !chapter.isRead;
       setChapters((prev) =>
         prev.map((ch) =>
-          ch.id === chapter.id ? { ...ch, isRead: nextRead } : ch
-        )
+          ch.id === chapter.id ? { ...ch, isRead: nextRead } : ch,
+        ),
       );
       await markChapterRead(sourceId, mangaId, chapter.id, nextRead);
     },
-    [sourceId, mangaId]
+    [sourceId, mangaId],
   );
 
   const keyExtractor = useCallback((item: Chapter) => item.id, []);
@@ -628,11 +891,12 @@ export default function MangaDetailScreen() {
     ({ item }: ListRenderItemInfo<Chapter>) => (
       <ChapterRow
         chapter={item}
+        transitionProgress={chapterTransition}
         onPress={(ch) => openChapterInReader(ch)}
         onLongPress={(ch) => void handleToggleChapterRead(ch)}
       />
     ),
-    [openChapterInReader, handleToggleChapterRead]
+    [chapterTransition, openChapterInReader, handleToggleChapterRead],
   );
 
   // Privacy guard: never render private series content while Private Vault is locked
@@ -640,18 +904,24 @@ export default function MangaDetailScreen() {
     return (
       <View style={styles.root}>
         <StatusBar style="light" />
-        <View style={[styles.lockedHeader, { paddingTop: insets.top + spacing.xs }]}>
-          <Pressable
+        <View
+          style={[styles.lockedHeader, { paddingTop: insets.top + spacing.xs }]}
+        >
+          <AnimatedPressable
             onPress={() => router.back()}
             hitSlop={layout.hitSlop}
+            pressScale={0.9}
+            haptic="selection"
             style={styles.backPill}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
           >
             <Ionicons
               name="chevron-back"
               size={22}
               color={colors.textPrimary}
             />
-          </Pressable>
+          </AnimatedPressable>
         </View>
         <View style={styles.centerState}>
           <View style={styles.vaultLockCircle}>
@@ -661,27 +931,29 @@ export default function MangaDetailScreen() {
           <Text style={styles.lockedSubtitle}>
             Unlock your Private Vault to view this series and its chapters.
           </Text>
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              useVaultStore
-                .getState()
-                .openAuthModal(isPinConfigured ? 'unlock' : 'setup');
-            }}
-            style={({ pressed }) => [
-              styles.vaultUnlockButton,
-              pressed && styles.pressed,
-            ]}
+          <AnimatedPressable
+            onPress={toggleVaultView}
+            pressScale={0.95}
+            haptic="light"
+            style={styles.vaultUnlockButton}
+            accessibilityRole="button"
+            accessibilityLabel="Unlock Private Vault"
           >
-            <Ionicons name="eye-outline" size={18} color={colors.textPrimary} />
+            <Ionicons
+              name="eye-outline"
+              size={18}
+              color={colors.textPrimary}
+            />
             <Text style={styles.vaultUnlockText}>Unlock Private Vault</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
       </View>
     );
   }
 
-  const renderHeader = () => (
+  const accentTint = isPrivate ? colors.vault : colors.accent;
+
+  const headerElement = (
     <View>
       {/* Hero Banner with Blurred Cover Backdrop */}
       <View style={styles.heroContainer}>
@@ -700,13 +972,12 @@ export default function MangaDetailScreen() {
         <View
           style={[styles.heroNav, { paddingTop: insets.top + spacing.xs }]}
         >
-          <Pressable
+          <AnimatedPressable
             onPress={() => router.back()}
             hitSlop={layout.hitSlop}
-            style={({ pressed }) => [
-              styles.navCircleButton,
-              pressed && styles.pressed,
-            ]}
+            pressScale={0.9}
+            haptic="selection"
+            style={styles.navCircleButton}
             accessibilityRole="button"
             accessibilityLabel="Back"
           >
@@ -715,15 +986,14 @@ export default function MangaDetailScreen() {
               size={22}
               color={colors.textPrimary}
             />
-          </Pressable>
+          </AnimatedPressable>
 
-          <Pressable
+          <AnimatedPressable
             onPress={handleOpenWebView}
             hitSlop={layout.hitSlop}
-            style={({ pressed }) => [
-              styles.navCircleButton,
-              pressed && styles.pressed,
-            ]}
+            pressScale={0.9}
+            haptic="selection"
+            style={styles.navCircleButton}
             accessibilityRole="button"
             accessibilityLabel="Open in WebView"
           >
@@ -732,7 +1002,7 @@ export default function MangaDetailScreen() {
               size={20}
               color={colors.textPrimary}
             />
-          </Pressable>
+          </AnimatedPressable>
         </View>
 
         {/* Poster + Meta */}
@@ -807,43 +1077,48 @@ export default function MangaDetailScreen() {
 
       {/* Action Buttons Row */}
       <View style={styles.actionsRow}>
-        <Pressable
-          onPress={() => void handleToggleLibrary()}
+        <AnimatedPressable
+          onPress={() => void openLibraryModal(inLibrary ? isPrivate : false)}
           disabled={actionBusy}
-          style={({ pressed }) => [
+          pressScale={0.95}
+          haptic="light"
+          style={[
             styles.actionTile,
-            inLibrary && styles.actionTileActive,
-            pressed && styles.pressed,
+            inLibrary &&
+              (isPrivate ? styles.actionTileVault : styles.actionTileActive),
           ]}
           accessibilityRole="button"
-          accessibilityLabel={inLibrary ? 'In Library' : 'Add to Library'}
+          accessibilityLabel={
+            inLibrary ? 'Manage Library & Categories' : 'Add to Library'
+          }
         >
           <Ionicons
             name={inLibrary ? 'heart' : 'heart-outline'}
             size={20}
-            color={inLibrary ? colors.accent : colors.textSecondary}
+            color={inLibrary ? accentTint : colors.textSecondary}
           />
           <Text
             style={[
               styles.actionLabel,
-              inLibrary && styles.actionLabelActive,
+              inLibrary &&
+                (isPrivate ? styles.actionLabelVault : styles.actionLabelActive),
             ]}
           >
             {inLibrary ? 'In Library' : 'Add to Library'}
           </Text>
-        </Pressable>
+        </AnimatedPressable>
 
-        <Pressable
-          onPress={() => void handleTogglePrivate()}
+        <AnimatedPressable
+          onPress={() => void openLibraryModal(inLibrary ? !isPrivate : true)}
           disabled={actionBusy}
-          style={({ pressed }) => [
-            styles.actionTile,
-            isPrivate && styles.actionTileVault,
-            pressed && styles.pressed,
-          ]}
+          pressScale={0.95}
+          haptic="light"
+          style={[styles.actionTile, isPrivate && styles.actionTileVault]}
           accessibilityRole="button"
           accessibilityLabel={
-            isPrivate ? 'Remove from Private Vault' : 'Move to Private Vault'
+            isPrivate
+              ? 'Manage Private Vault destination'
+              : 'Add or move to Private Vault'
           }
         >
           <Ionicons
@@ -859,14 +1134,13 @@ export default function MangaDetailScreen() {
           >
             {isPrivate ? 'In Vault' : 'Private Vault'}
           </Text>
-        </Pressable>
+        </AnimatedPressable>
 
-        <Pressable
+        <AnimatedPressable
           onPress={handleOpenWebView}
-          style={({ pressed }) => [
-            styles.actionTile,
-            pressed && styles.pressed,
-          ]}
+          pressScale={0.95}
+          haptic="selection"
+          style={styles.actionTile}
           accessibilityRole="button"
           accessibilityLabel="Open site WebView"
         >
@@ -876,23 +1150,104 @@ export default function MangaDetailScreen() {
             color={colors.textSecondary}
           />
           <Text style={styles.actionLabel}>WebView</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
+
+      {/* Assigned Library Category / Tag Chips (shown when in Library) */}
+      {inLibrary ? (
+        <Animated.View layout={LAYOUT_SPRING} style={styles.categoryChipsWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.categoryChipsRow}
+          >
+            {assignedCategories.length > 0 ? (
+              <>
+                {assignedCategories.map((cat) => (
+                  <AnimatedPressable
+                    key={cat.id}
+                    onPress={() => void openLibraryModal(isPrivate)}
+                    pressScale={0.94}
+                    haptic="selection"
+                    style={[
+                      styles.categoryChip,
+                      isPrivate
+                        ? styles.categoryChipVault
+                        : styles.categoryChipNormal,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Category ${cat.name}, tap to edit`}
+                  >
+                    <Ionicons
+                      name="pricetag"
+                      size={11}
+                      color={accentTint}
+                    />
+                    <Text
+                      style={[
+                        styles.categoryChipText,
+                        { color: accentTint },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {cat.name}
+                    </Text>
+                  </AnimatedPressable>
+                ))}
+                <AnimatedPressable
+                  onPress={() => void openLibraryModal(isPrivate)}
+                  pressScale={0.94}
+                  haptic="selection"
+                  style={styles.categoryEditChip}
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit library categories"
+                >
+                  <Ionicons
+                    name="add"
+                    size={13}
+                    color={colors.textSecondary}
+                  />
+                  <Text style={styles.categoryEditChipText}>Edit Tags</Text>
+                </AnimatedPressable>
+              </>
+            ) : (
+              <AnimatedPressable
+                onPress={() => void openLibraryModal(isPrivate)}
+                pressScale={0.95}
+                haptic="selection"
+                style={styles.categoryEditChip}
+                accessibilityRole="button"
+                accessibilityLabel="Assign library categories or tags"
+              >
+                <Ionicons
+                  name="pricetag-outline"
+                  size={12}
+                  color={accentTint}
+                />
+                <Text style={styles.categoryEditChipText}>
+                  Default · Add Category / Tag
+                </Text>
+              </AnimatedPressable>
+            )}
+          </ScrollView>
+        </Animated.View>
+      ) : null}
 
       {/* Primary Start / Continue Reading CTA */}
       {primaryChapterTarget ? (
-        <View style={styles.ctaWrap}>
-          <Pressable
+        <Animated.View layout={LAYOUT_SPRING} style={styles.ctaWrap}>
+          <AnimatedPressable
             onPress={() =>
               openChapterInReader(
                 primaryChapterTarget.chapter,
-                primaryChapterTarget.initialPage
+                primaryChapterTarget.initialPage,
               )
             }
-            style={({ pressed }) => [
+            pressScale={0.975}
+            haptic="light"
+            style={[
               styles.primaryCta,
               isPrivate && styles.primaryCtaVault,
-              pressed && styles.pressed,
             ]}
             accessibilityRole="button"
             accessibilityLabel={primaryChapterTarget.label}
@@ -901,46 +1256,64 @@ export default function MangaDetailScreen() {
             <Text style={styles.primaryCtaText}>
               {primaryChapterTarget.label}
             </Text>
-          </Pressable>
-        </View>
+          </AnimatedPressable>
+        </Animated.View>
       ) : null}
 
-      {/* Expandable Description */}
+      {/* Expandable Description with Smooth Spring Layout */}
       {displayDescription.length > 0 ? (
-        <Pressable
-          onPress={() => setDescExpanded((v) => !v)}
-          style={styles.descriptionSection}
-        >
-          <Text
-            style={styles.descriptionText}
-            numberOfLines={descExpanded ? undefined : 3}
+        <Animated.View layout={LAYOUT_SPRING} style={styles.descriptionWrap}>
+          <AnimatedPressable
+            onPress={() => setDescExpanded((v) => !v)}
+            pressScale={0.988}
+            pressOpacity={0.92}
+            haptic="selection"
+            style={styles.descriptionSection}
+            accessibilityRole="button"
+            accessibilityLabel={
+              descExpanded ? 'Collapse synopsis' : 'Expand synopsis'
+            }
           >
-            {displayDescription}
-          </Text>
-          <Text style={styles.expandHint}>
-            {descExpanded ? 'Show less' : 'More'}
-          </Text>
-        </Pressable>
+            <Text
+              style={styles.descriptionText}
+              numberOfLines={descExpanded ? undefined : 3}
+            >
+              {displayDescription}
+            </Text>
+            <View style={styles.expandHintRow}>
+              <Text style={styles.expandHint}>
+                {descExpanded ? 'Show less' : 'More'}
+              </Text>
+              <Ionicons
+                name={descExpanded ? 'chevron-up' : 'chevron-down'}
+                size={13}
+                color={colors.accent}
+              />
+            </View>
+          </AnimatedPressable>
+        </Animated.View>
       ) : null}
 
       {/* Scrollable Genre Chips */}
       {displayGenres.length > 0 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.genresRow}
-        >
-          {displayGenres.map((genre) => (
-            <View key={genre} style={styles.genreChip}>
-              <Text style={styles.genreChipText}>{genre}</Text>
-            </View>
-          ))}
-        </ScrollView>
+        <Animated.View layout={LAYOUT_SPRING}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.genresRow}
+          >
+            {displayGenres.map((genre) => (
+              <View key={genre} style={styles.genreChip}>
+                <Text style={styles.genreChipText}>{genre}</Text>
+              </View>
+            ))}
+          </ScrollView>
+        </Animated.View>
       ) : null}
 
       {/* Inline Error Banner (if live refresh failed while showing cached chapters) */}
       {errorMessage ? (
-        <View style={styles.errorBanner}>
+        <Animated.View layout={LAYOUT_SPRING} style={styles.errorBanner}>
           <Ionicons
             name="warning-outline"
             size={16}
@@ -949,31 +1322,39 @@ export default function MangaDetailScreen() {
           <Text style={styles.errorBannerText} numberOfLines={2}>
             {errorMessage}
           </Text>
-          <Pressable onPress={() => void fetchLive('refresh')}>
+          <AnimatedPressable
+            onPress={() => void fetchLive('refresh')}
+            pressScale={0.94}
+            haptic="selection"
+            hitSlop={layout.hitSlop}
+          >
             <Text style={styles.errorRetryLink}>Retry</Text>
-          </Pressable>
-        </View>
+          </AnimatedPressable>
+        </Animated.View>
       ) : null}
 
       {/* Chapter List Toolbar */}
-      <View style={styles.chaptersToolbar}>
-        <Text style={styles.chaptersCount}>
-          {chapters.length} {chapters.length === 1 ? 'Chapter' : 'Chapters'}
-        </Text>
+      <Animated.View layout={LAYOUT_SPRING} style={styles.chaptersToolbar}>
+        <View style={styles.chaptersToolbarTop}>
+          <Text style={styles.chaptersCount}>
+            {chapters.length}{' '}
+            {chapters.length === 1 ? 'Chapter' : 'Chapters'}
+          </Text>
 
-        <View style={styles.toolbarActions}>
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setUnreadOnly((v) => !v);
-            }}
+          <AnimatedPressable
+            onPress={() => setUnreadOnly((v) => !v)}
+            pressScale={0.94}
+            haptic="selection"
             style={[
               styles.toolbarPill,
               unreadOnly && styles.toolbarPillActive,
             ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: unreadOnly }}
+            accessibilityLabel="Filter unread chapters"
           >
             <Ionicons
-              name="filter-outline"
+              name={unreadOnly ? 'filter' : 'filter-outline'}
               size={13}
               color={unreadOnly ? colors.accent : colors.textSecondary}
             />
@@ -985,26 +1366,17 @@ export default function MangaDetailScreen() {
             >
               Unread
             </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-            }}
-            style={styles.toolbarPill}
-          >
-            <Ionicons
-              name={sortOrder === 'desc' ? 'arrow-down' : 'arrow-up'}
-              size={13}
-              color={colors.textSecondary}
-            />
-            <Text style={styles.toolbarPillText}>
-              {sortOrder === 'desc' ? 'Newest' : 'Oldest'}
-            </Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
-      </View>
+
+        <AnimatedSegmentedControl<ChapterSortOrder>
+          options={CHAPTER_SORT_OPTIONS}
+          value={sortOrder}
+          onChange={setSortOrder}
+          accentColor={accentTint}
+          size="sm"
+        />
+      </Animated.View>
     </View>
   );
 
@@ -1016,12 +1388,12 @@ export default function MangaDetailScreen() {
         data={visibleChapters}
         renderItem={renderChapter}
         keyExtractor={keyExtractor}
-        ListHeaderComponent={renderHeader}
+        ListHeaderComponent={headerElement}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingBottom: Math.max(insets.bottom, spacing.xl) + spacing.xxl,
         }}
-        ItemSeparatorComponent={() => <View style={styles.chapterDivider} />}
+        ItemSeparatorComponent={ChapterDivider}
         ListEmptyComponent={
           loading ? (
             <View style={styles.chaptersLoading}>
@@ -1047,6 +1419,25 @@ export default function MangaDetailScreen() {
             tintColor={colors.accent}
           />
         }
+      />
+
+      {/* Mandatory Add to Library / Manage Categories Sheet */}
+      <AddToLibraryModal
+        visible={libraryModalVisible}
+        mode={inLibrary ? 'manage' : 'add'}
+        mangaTitle={displayTitle}
+        mangaCoverUrl={displayCover || undefined}
+        mangaImageHeaders={imageHeaders}
+        initialIsPrivate={libraryModalInitialPrivate}
+        isVaultUnlocked={isVaultUnlocked}
+        initialCategoryIds={assignedCategoryIds}
+        normalCategories={normalCategories}
+        privateCategories={privateCategories}
+        onCreateCategory={handleCreateCategory}
+        onConfirm={handleConfirmLibrary}
+        onRemove={inLibrary ? handleRemoveFromLibrary : undefined}
+        onRequestUnlockVault={handleRequestUnlockVault}
+        onClose={() => setLibraryModalVisible(false)}
       />
 
       {source ? (
@@ -1093,12 +1484,11 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: radii.pill,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    backgroundColor: 'rgba(0, 0, 0, 0.48)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.7,
   },
   heroBody: {
     flexDirection: 'row',
@@ -1231,6 +1621,52 @@ const styles = StyleSheet.create({
   actionLabelVault: {
     color: colors.vault,
   },
+  categoryChipsWrap: {
+    paddingTop: spacing.sm + 2,
+  },
+  categoryChipsRow: {
+    paddingHorizontal: spacing.lg,
+    gap: spacing.xs + 2,
+    alignItems: 'center',
+  },
+  categoryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    borderWidth: layout.hairline,
+  },
+  categoryChipNormal: {
+    backgroundColor: colors.accentMuted,
+    borderColor: 'rgba(91, 141, 239, 0.42)',
+  },
+  categoryChipVault: {
+    backgroundColor: colors.vaultMuted,
+    borderColor: colors.vaultBorder,
+  },
+  categoryChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    maxWidth: 160,
+  },
+  categoryEditChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  categoryEditChipText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: colors.textSecondary,
+  },
   ctaWrap: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
@@ -1252,20 +1688,28 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textPrimary,
   },
-  descriptionSection: {
+  descriptionWrap: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
+  },
+  descriptionSection: {
+    borderRadius: radii.sm,
   },
   descriptionText: {
     fontSize: 14,
     lineHeight: 20,
     color: colors.textSecondary,
   },
+  expandHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 5,
+  },
   expandHint: {
     fontSize: 12,
     fontWeight: '600',
     color: colors.accent,
-    marginTop: 4,
   },
   genresRow: {
     paddingHorizontal: spacing.lg,
@@ -1309,31 +1753,29 @@ const styles = StyleSheet.create({
     color: colors.warning,
   },
   chaptersToolbar: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.xl,
+    paddingBottom: spacing.md,
+    gap: spacing.sm + 2,
+    borderBottomWidth: layout.hairline,
+    borderBottomColor: colors.border,
+  },
+  chaptersToolbarTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.xl,
-    paddingBottom: spacing.sm + 2,
-    borderBottomWidth: layout.hairline,
-    borderBottomColor: colors.border,
   },
   chaptersCount: {
     fontSize: 15,
     fontWeight: '700',
     color: colors.textPrimary,
   },
-  toolbarActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
   toolbarPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: radii.pill,
     backgroundColor: colors.card,
     borderWidth: layout.hairline,
@@ -1358,9 +1800,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: 13,
     gap: spacing.md,
-  },
-  chapterRowPressed: {
-    backgroundColor: colors.surface,
   },
   chapterMain: {
     flex: 1,

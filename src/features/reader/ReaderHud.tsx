@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutChangeEvent,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -21,9 +20,11 @@ import Animated, {
   interpolate,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { AnimatedPressable, SPRING_SNAPPY } from '../../components/motion';
 import type { ReadingMode } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 
@@ -75,7 +76,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
   const trackWidthShared = useSharedValue(0);
   const isScrubbingShared = useSharedValue(false);
   const scrubRatioShared = useSharedValue(
-    maxPageIndex > 0 ? Math.min(1, Math.max(0, currentPage / maxPageIndex)) : 0
+    maxPageIndex > 0 ? Math.min(1, Math.max(0, currentPage / maxPageIndex)) : 0,
   );
 
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -104,7 +105,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
     (e: LayoutChangeEvent) => {
       trackWidthShared.value = e.nativeEvent.layout.width;
     },
-    [trackWidthShared]
+    [trackWidthShared],
   );
 
   const notifyScrubStart = useCallback((pageIdx: number) => {
@@ -128,7 +129,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
       setScrubPreviewPage(pageIdx);
       onSeekPage(pageIdx);
     },
-    [onSeekPage]
+    [onSeekPage],
   );
 
   const notifyScrubCancel = useCallback(() => {
@@ -226,7 +227,10 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
 
   const activeFillAnimStyle = useAnimatedStyle(() => {
     const width = trackWidthShared.value;
-    const fillWidth = Math.max(0, Math.min(width, scrubRatioShared.value * width));
+    const fillWidth = Math.max(
+      0,
+      Math.min(width, scrubRatioShared.value * width),
+    );
     if (isRtl) {
       return {
         width: fillWidth,
@@ -250,34 +254,21 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
     return {
       transform: [
         { translateX: xPos },
-        { scale: isScrubbingShared.value ? 1.25 : 1 },
+        {
+          scale: withSpring(isScrubbingShared.value ? 1.28 : 1, SPRING_SNAPPY),
+        },
       ],
     };
   });
 
   const displayedPage = isScrubbing ? scrubPreviewPage : currentPage;
-  const displayHumanPage = totalPages > 0 ? Math.min(totalPages, displayedPage + 1) : 0;
-
-  const handleBackPress = useCallback(() => {
-    void Haptics.selectionAsync();
-    onBack();
-  }, [onBack]);
-
-  const handleModeTogglePress = useCallback(() => {
-    void Haptics.selectionAsync();
-    onToggleReadingMode();
-  }, [onToggleReadingMode]);
-
-  const handleSettingsPress = useCallback(() => {
-    void Haptics.selectionAsync();
-    onOpenSettings();
-  }, [onOpenSettings]);
+  const displayHumanPage =
+    totalPages > 0 ? Math.min(totalPages, displayedPage + 1) : 0;
 
   const handlePrevChapterPress = useCallback(() => {
     if (!hasPrevChapter) {
       return;
     }
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onPrevChapter();
   }, [hasPrevChapter, onPrevChapter]);
 
@@ -285,7 +276,6 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
     if (!hasNextChapter) {
       return;
     }
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onNextChapter();
   }, [hasNextChapter, onNextChapter]);
 
@@ -303,13 +293,12 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
               { paddingTop: insets.top + spacing.xs },
             ]}
           >
-            <Pressable
-              onPress={handleBackPress}
+            <AnimatedPressable
+              onPress={onBack}
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.92}
+              haptic="light"
+              style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Back"
             >
@@ -318,7 +307,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                 size={24}
                 color={colors.textPrimary}
               />
-            </Pressable>
+            </AnimatedPressable>
 
             <View style={styles.titleBlock}>
               <Text style={styles.mangaTitle} numberOfLines={1}>
@@ -329,32 +318,32 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
               </Text>
             </View>
 
-            <Pressable
-              onPress={handleModeTogglePress}
-              style={({ pressed }) => [
-                styles.modePill,
-                pressed && styles.pressed,
-              ]}
+            <AnimatedPressable
+              onPress={onToggleReadingMode}
+              pressScale={0.92}
+              haptic="light"
+              style={styles.modePill}
               accessibilityRole="button"
               accessibilityLabel={`Switch reading mode, current: ${readingMode === 'webtoon' ? 'Webtoon' : 'Manga RTL'}`}
             >
               <Ionicons
-                name={readingMode === 'webtoon' ? 'swap-vertical' : 'book-outline'}
+                name={
+                  readingMode === 'webtoon' ? 'swap-vertical' : 'book-outline'
+                }
                 size={13}
                 color={colors.accent}
               />
               <Text style={styles.modePillText}>
                 {readingMode === 'webtoon' ? 'Webtoon' : 'Manga RTL'}
               </Text>
-            </Pressable>
+            </AnimatedPressable>
 
-            <Pressable
-              onPress={handleSettingsPress}
+            <AnimatedPressable
+              onPress={onOpenSettings}
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconButton,
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.92}
+              haptic="light"
+              style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Reader settings"
             >
@@ -363,7 +352,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                 size={21}
                 color={colors.textPrimary}
               />
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </BlurView>
       </Animated.View>
@@ -405,19 +394,23 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
           <View
             style={[
               styles.bottomBarInner,
-              { paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.xs },
+              {
+                paddingBottom:
+                  Math.max(insets.bottom, spacing.md) + spacing.xs,
+              },
             ]}
           >
             <View style={styles.controlsRow}>
               {/* Prev Chapter */}
-              <Pressable
+              <AnimatedPressable
                 onPress={handlePrevChapterPress}
                 disabled={!hasPrevChapter}
                 hitSlop={layout.hitSlop}
-                style={({ pressed }) => [
+                pressScale={0.92}
+                haptic="light"
+                style={[
                   styles.chapterNavButton,
                   !hasPrevChapter && styles.disabledButton,
-                  pressed && hasPrevChapter && styles.pressed,
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel="Previous chapter"
@@ -429,7 +422,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                     hasPrevChapter ? colors.textPrimary : colors.textMuted
                   }
                 />
-              </Pressable>
+              </AnimatedPressable>
 
               {/* Scrubber Bar */}
               <View style={styles.scrubberWrap}>
@@ -453,14 +446,15 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
               </View>
 
               {/* Next Chapter */}
-              <Pressable
+              <AnimatedPressable
                 onPress={handleNextChapterPress}
                 disabled={!hasNextChapter}
                 hitSlop={layout.hitSlop}
-                style={({ pressed }) => [
+                pressScale={0.92}
+                haptic="light"
+                style={[
                   styles.chapterNavButton,
                   !hasNextChapter && styles.disabledButton,
-                  pressed && hasNextChapter && styles.pressed,
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel="Next chapter"
@@ -472,7 +466,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                     hasNextChapter ? colors.textPrimary : colors.textMuted
                   }
                 />
-              </Pressable>
+              </AnimatedPressable>
             </View>
 
             {/* Page Readout + Direction Indicator */}
@@ -481,7 +475,9 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                 {isRtl ? 'RTL  ←' : 'Webtoon  ↓'}
               </Text>
               <Text style={styles.pageReadout}>
-                {totalPages > 0 ? `${displayHumanPage} / ${totalPages}` : '-- / --'}
+                {totalPages > 0
+                  ? `${displayHumanPage} / ${totalPages}`
+                  : '-- / --'}
               </Text>
               <View style={styles.readoutSpacer} />
             </View>
@@ -522,9 +518,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.65,
   },
   titleBlock: {
     flex: 1,

@@ -2,19 +2,33 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
   RefreshControl,
   SectionList,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { EmptyState } from '../../src/components';
+import {
+  AnimatedPanel,
+  AnimatedPressable,
+  AnimatedSegmentedControl,
+  EmptyState,
+  type SegmentedOption,
+} from '../../src/components';
 import { extractSourceMangaId } from '../../src/db';
 import { getSourceById } from '../../src/sources';
 import { useHistoryStore, useVaultStore } from '../../src/store';
@@ -24,6 +38,49 @@ import type { HistoryEntry } from '../../src/types/manga';
 interface HistorySection {
   title: string;
   data: HistoryEntry[];
+}
+
+type HistoryScope = 'private' | 'normal';
+
+const SCOPE_OPTIONS: readonly SegmentedOption<HistoryScope>[] = [
+  {
+    value: 'private',
+    label: 'Private',
+    icon: 'lock-closed-outline',
+    activeIcon: 'lock-closed',
+  },
+  {
+    value: 'normal',
+    label: 'Normal',
+    icon: 'time-outline',
+    activeIcon: 'time',
+  },
+];
+
+function WarmSessionDot() {
+  const reducedMotion = useReducedMotion();
+  const pulse = useSharedValue(1);
+
+  useEffect(() => {
+    if (reducedMotion) {
+      pulse.value = 1;
+      return;
+    }
+    pulse.value = withRepeat(
+      withSequence(
+        withTiming(0.45, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+  }, [pulse, reducedMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: pulse.value,
+  }));
+
+  return <Animated.View style={[styles.warmSessionDot, animatedStyle]} />;
 }
 
 function formatDayGroup(timestamp: number): string {
@@ -67,6 +124,8 @@ function formatChapterName(entry: HistoryEntry): string {
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const isUnlocked = useVaultStore((s) => s.isUnlocked);
+  const hasActiveSession = useVaultStore((s) => s.hasActiveSession);
+  const toggleVaultView = useVaultStore((s) => s.toggleVaultView);
   const lockVault = useVaultStore((s) => s.lock);
 
   const normalHistory = useHistoryStore((s) => s.normalHistory);
@@ -76,7 +135,7 @@ export default function HistoryScreen() {
   const removeEntry = useHistoryStore((s) => s.removeEntry);
   const clearAll = useHistoryStore((s) => s.clearAll);
 
-  // While unlocked, default to Private History, with optional peek toggle to Normal
+  // While unlocked, default to Private History, with optional sliding toggle to Normal
   const [peekNormalWhileUnlocked, setPeekNormalWhileUnlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -87,9 +146,11 @@ export default function HistoryScreen() {
   }, [isUnlocked]);
 
   const viewingPrivate = isUnlocked && !peekNormalWhileUnlocked;
+  const activeScope: HistoryScope = viewingPrivate ? 'private' : 'normal';
   const entries = viewingPrivate ? privateHistory : normalHistory;
   const accent = viewingPrivate ? colors.vault : colors.accent;
   const accentMuted = viewingPrivate ? colors.vaultMuted : colors.accentMuted;
+  const isWarmSession = !isUnlocked && hasActiveSession;
 
   useFocusEffect(
     useCallback(() => {
@@ -127,8 +188,16 @@ export default function HistoryScreen() {
     }
   }, [viewingPrivate, loadHistory]);
 
+  const handlePrivacyEyePress = useCallback(() => {
+    if (isUnlocked || hasActiveSession) {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } else {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    }
+    toggleVaultView();
+  }, [hasActiveSession, isUnlocked, toggleVaultView]);
+
   const handleResume = useCallback((entry: HistoryEntry) => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const sourceMangaId = extractSourceMangaId(entry.sourceId, entry.mangaId);
     router.push({
       pathname: '/reader/[sourceId]/[mangaId]/[chapterId]',
@@ -142,7 +211,6 @@ export default function HistoryScreen() {
   }, []);
 
   const handleOpenManga = useCallback((entry: HistoryEntry) => {
-    void Haptics.selectionAsync();
     const sourceMangaId = extractSourceMangaId(entry.sourceId, entry.mangaId);
     router.push({
       pathname: '/manga/[sourceId]/[mangaId]',
@@ -216,12 +284,13 @@ export default function HistoryScreen() {
           : `Page ${item.pageIndex + 1}`;
 
       return (
-        <Pressable
+        <AnimatedPressable
           onPress={() => handleOpenManga(item)}
-          style={({ pressed }) => [
+          pressScale={0.985}
+          haptic="selection"
+          style={[
             styles.row,
             viewingPrivate && { borderColor: colors.vaultBorder },
-            pressed && styles.rowPressed,
           ]}
         >
           {/* Cover Thumbnail */}
@@ -263,32 +332,29 @@ export default function HistoryScreen() {
 
           {/* Actions: Resume + Delete */}
           <View style={styles.rowActions}>
-            <Pressable
+            <AnimatedPressable
               onPress={(e) => {
                 e.stopPropagation();
                 handleResume(item);
               }}
-              style={({ pressed }) => [
-                styles.resumeBtn,
-                { backgroundColor: accentMuted },
-                pressed && styles.pressed,
-              ]}
+              pressScale={0.93}
+              haptic="light"
+              style={[styles.resumeBtn, { backgroundColor: accentMuted }]}
               accessibilityLabel={`Resume ${item.mangaTitle}`}
             >
               <Ionicons name="play" size={12} color={accent} />
               <Text style={[styles.resumeText, { color: accent }]}>Resume</Text>
-            </Pressable>
+            </AnimatedPressable>
 
-            <Pressable
+            <AnimatedPressable
               onPress={(e) => {
                 e.stopPropagation();
                 handleDeleteEntry(item);
               }}
+              pressScale={0.88}
+              haptic="selection"
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.deleteIconBtn,
-                pressed && styles.pressed,
-              ]}
+              style={styles.deleteIconBtn}
               accessibilityLabel={`Delete ${item.mangaTitle} history`}
             >
               <Ionicons
@@ -296,9 +362,9 @@ export default function HistoryScreen() {
                 size={16}
                 color={colors.textTertiary}
               />
-            </Pressable>
+            </AnimatedPressable>
           </View>
-        </Pressable>
+        </AnimatedPressable>
       );
     },
     [
@@ -331,13 +397,12 @@ export default function HistoryScreen() {
 
         <View style={styles.headerActions}>
           {entries.length > 0 ? (
-            <Pressable
+            <AnimatedPressable
               onPress={handleClearAll}
+              pressScale={0.92}
+              haptic="selection"
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                pressed && styles.pressed,
-              ]}
+              style={styles.iconBtn}
               accessibilityLabel="Clear all history"
             >
               <Ionicons
@@ -345,37 +410,70 @@ export default function HistoryScreen() {
                 size={18}
                 color={colors.textSecondary}
               />
-            </Pressable>
+            </AnimatedPressable>
           ) : null}
 
+          {/* Consistent 3-state Privacy Eye + Hard Lock */}
           {isUnlocked ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success,
-                );
-                lockVault();
-              }}
+            <>
+              <AnimatedPressable
+                onPress={handlePrivacyEyePress}
+                pressScale={0.92}
+                hitSlop={layout.hitSlop}
+                style={styles.eyeBtnUnlocked}
+                accessibilityLabel="Switch back to Normal view"
+              >
+                <Ionicons name="eye" size={20} color={colors.vault} />
+              </AnimatedPressable>
+              <AnimatedPressable
+                onPress={lockVault}
+                pressScale={0.92}
+                haptic="medium"
+                hitSlop={layout.hitSlop}
+                style={styles.lockBtn}
+                accessibilityLabel="Hard Lock Private Vault"
+              >
+                <Ionicons name="lock-closed-outline" size={17} color="#FFFFFF" />
+              </AnimatedPressable>
+            </>
+          ) : isWarmSession ? (
+            <AnimatedPressable
+              onPress={handlePrivacyEyePress}
+              onLongPress={lockVault}
+              pressScale={0.92}
+              longPressHaptic="medium"
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.lockBtn,
-                pressed && styles.pressed,
-              ]}
-              accessibilityLabel="Lock Private Vault"
+              style={styles.eyeBtnWarm}
+              accessibilityLabel="Quick-switch back to Private Vault. Long press to hard lock."
             >
-              <Ionicons name="lock-closed" size={15} color="#FFFFFF" />
-            </Pressable>
-          ) : null}
+              <Ionicons name="eye-outline" size={20} color={colors.vault} />
+              <WarmSessionDot />
+            </AnimatedPressable>
+          ) : (
+            <AnimatedPressable
+              onPress={handlePrivacyEyePress}
+              pressScale={0.92}
+              hitSlop={layout.hitSlop}
+              style={styles.iconBtn}
+              accessibilityLabel="Unlock Private Vault"
+            >
+              <Ionicons
+                name="eye-off-outline"
+                size={21}
+                color={colors.textTertiary}
+              />
+            </AnimatedPressable>
+          )}
         </View>
       </View>
 
-      {/* Private Vault Banner + Optional Scope Toggle when Unlocked */}
+      {/* Vault Scope Control when Unlocked */}
       {isUnlocked ? (
         <View style={styles.vaultBanner}>
           <View style={styles.vaultBannerInfo}>
             <Ionicons
               name={viewingPrivate ? 'shield-checkmark' : 'eye-outline'}
-              size={16}
+              size={15}
               color={colors.vault}
             />
             <Text style={styles.vaultBannerText} numberOfLines={1}>
@@ -385,101 +483,72 @@ export default function HistoryScreen() {
             </Text>
           </View>
 
-          <View style={styles.scopeSwitch}>
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setPeekNormalWhileUnlocked(false);
-              }}
-              style={[
-                styles.scopeChip,
-                !peekNormalWhileUnlocked && styles.scopeChipActiveVault,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.scopeChipText,
-                  !peekNormalWhileUnlocked && styles.scopeChipTextActive,
-                ]}
-              >
-                Private
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setPeekNormalWhileUnlocked(true);
-              }}
-              style={[
-                styles.scopeChip,
-                peekNormalWhileUnlocked && styles.scopeChipActiveNormal,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.scopeChipText,
-                  peekNormalWhileUnlocked && styles.scopeChipTextActive,
-                ]}
-              >
-                Normal
-              </Text>
-            </Pressable>
-          </View>
+          <AnimatedSegmentedControl<HistoryScope>
+            options={SCOPE_OPTIONS}
+            value={activeScope}
+            onChange={(nextScope) =>
+              setPeekNormalWhileUnlocked(nextScope === 'normal')
+            }
+            accentColor={colors.vault}
+            size="sm"
+          />
         </View>
       ) : null}
 
-      <SectionList
-        sections={sections}
-        keyExtractor={(item) => item.id}
-        renderItem={renderItem}
-        renderSectionHeader={({ section }) => (
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionHeaderText}>{section.title}</Text>
-          </View>
-        )}
-        stickySectionHeadersEnabled={false}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
-          sections.length === 0 && styles.emptyListContent,
-        ]}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => void handleRefresh()}
-            tintColor={accent}
-          />
-        }
-        ListEmptyComponent={
-          loading && entries.length === 0 ? (
-            <View style={styles.loaderWrap}>
-              <ActivityIndicator size="large" color={accent} />
+      <AnimatedPanel transitionKey={activeScope} style={styles.panelFlex}>
+        <SectionList
+          sections={sections}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          renderSectionHeader={({ section }) => (
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionHeaderText}>{section.title}</Text>
             </View>
-          ) : (
-            <EmptyState
-              icon={viewingPrivate ? 'lock-closed-outline' : 'time-outline'}
-              accentColor={accent}
-              title={
-                viewingPrivate
-                  ? 'No private reading history'
-                  : 'No reading history yet'
-              }
-              subtitle={
-                viewingPrivate
-                  ? 'Chapters you read from Private Vault titles are recorded strictly here and stay hidden when locked.'
-                  : 'Chapters you read will appear here so you can resume right where you left off.'
-              }
-              actionLabel={viewingPrivate ? undefined : 'Browse Manga'}
-              onAction={
-                viewingPrivate
-                  ? undefined
-                  : () => router.navigate('/(tabs)/browse')
-              }
+          )}
+          stickySectionHeadersEnabled={false}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
+            sections.length === 0 && styles.emptyListContent,
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void handleRefresh()}
+              tintColor={accent}
             />
-          )
-        }
-      />
+          }
+          ListEmptyComponent={
+            loading && entries.length === 0 ? (
+              <View style={styles.loaderWrap}>
+                <ActivityIndicator size="large" color={accent} />
+              </View>
+            ) : (
+              <EmptyState
+                icon={viewingPrivate ? 'lock-closed-outline' : 'time-outline'}
+                accentColor={accent}
+                title={
+                  viewingPrivate
+                    ? 'No private reading history'
+                    : 'No reading history yet'
+                }
+                subtitle={
+                  viewingPrivate
+                    ? 'Chapters you read from Private Vault titles are recorded strictly here and stay hidden when locked.'
+                    : 'Chapters you read will appear here so you can resume right where you left off.'
+                }
+                actionLabel={viewingPrivate ? undefined : 'Browse Manga'}
+                onAction={
+                  viewingPrivate
+                    ? undefined
+                    : () => router.navigate('/(tabs)/browse')
+                }
+              />
+            )
+          }
+        />
+      </AnimatedPanel>
     </View>
   );
 }
@@ -488,6 +557,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.canvas,
+  },
+  panelFlex: {
+    flex: 1,
   },
   header: {
     flexDirection: 'row',
@@ -522,6 +594,44 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  eyeBtnUnlocked: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.pill,
+    backgroundColor: colors.vaultMuted,
+    borderWidth: 1,
+    borderColor: colors.vault,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: colors.vault,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.55,
+    shadowRadius: 8,
+  },
+  eyeBtnWarm: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.vaultBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  warmSessionDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 7,
+    height: 7,
+    borderRadius: radii.pill,
+    backgroundColor: colors.vault,
+    shadowColor: colors.vault,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 4,
+  },
   lockBtn: {
     width: 34,
     height: 34,
@@ -530,19 +640,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pressed: {
-    opacity: 0.72,
-  },
   vaultBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.md,
+    paddingVertical: spacing.sm + 2,
+    borderRadius: radii.lg,
     backgroundColor: colors.vaultMuted,
     borderWidth: layout.hairline,
     borderColor: colors.vaultBorder,
@@ -551,40 +655,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs + 2,
-    flex: 1,
   },
   vaultBannerText: {
     ...typography.caption1,
     color: colors.textPrimary,
     fontWeight: '600',
     flex: 1,
-  },
-  scopeSwitch: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderRadius: radii.pill,
-    padding: 2,
-    borderWidth: layout.hairline,
-    borderColor: colors.border,
-  },
-  scopeChip: {
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 4,
-    borderRadius: radii.pill,
-  },
-  scopeChipActiveVault: {
-    backgroundColor: colors.vault,
-  },
-  scopeChipActiveNormal: {
-    backgroundColor: colors.accent,
-  },
-  scopeChipText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.textTertiary,
-  },
-  scopeChipTextActive: {
-    color: '#FFFFFF',
   },
   listContent: {
     paddingHorizontal: spacing.lg,
@@ -621,9 +697,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: layout.hairline,
     borderColor: colors.borderSubtle,
-  },
-  rowPressed: {
-    backgroundColor: colors.cardPressed,
   },
   coverWrap: {
     width: 48,

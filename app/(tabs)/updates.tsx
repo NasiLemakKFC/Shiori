@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   RefreshControl,
   SectionList,
   StyleSheet,
@@ -13,7 +12,11 @@ import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { EmptyState } from '../../src/components';
+import {
+  AnimatedPanel,
+  AnimatedPressable,
+  EmptyState,
+} from '../../src/components';
 import {
   getLibraryManga,
   getRecentUpdates,
@@ -234,7 +237,6 @@ export default function UpdatesScreen() {
   }, [updates]);
 
   const handleOpenChapter = useCallback((item: ChapterUpdateItem) => {
-    void Haptics.selectionAsync();
     router.push({
       pathname: '/reader/[sourceId]/[mangaId]/[chapterId]',
       params: {
@@ -247,7 +249,6 @@ export default function UpdatesScreen() {
   }, []);
 
   const handleOpenManga = useCallback((item: ChapterUpdateItem) => {
-    void Haptics.selectionAsync();
     router.push({
       pathname: '/manga/[sourceId]/[mangaId]',
       params: {
@@ -269,19 +270,23 @@ export default function UpdatesScreen() {
       const isRead = Boolean(item.isRead);
 
       return (
-        <Pressable
+        <AnimatedPressable
           onPress={() => handleOpenChapter(item)}
-          style={({ pressed }) => [
+          pressScale={0.985}
+          haptic="selection"
+          style={[
             styles.row,
-            pressed && styles.rowPressed,
+            isUnlocked && { borderColor: colors.vaultBorder },
           ]}
         >
           {/* Cover Thumbnail (tapping opens manga detail) */}
-          <Pressable
+          <AnimatedPressable
             onPress={(e) => {
               e.stopPropagation();
               handleOpenManga(item);
             }}
+            pressScale={0.93}
+            haptic="selection"
             style={styles.coverWrap}
             accessibilityLabel={`Open ${item.mangaTitle}`}
           >
@@ -304,7 +309,7 @@ export default function UpdatesScreen() {
                 color={colors.textMuted}
               />
             )}
-          </Pressable>
+          </AnimatedPressable>
 
           {/* Info */}
           <View style={styles.rowBody}>
@@ -350,10 +355,10 @@ export default function UpdatesScreen() {
               </View>
             )}
           </View>
-        </Pressable>
+        </AnimatedPressable>
       );
     },
-    [accent, accentMuted, handleOpenChapter, handleOpenManga],
+    [accent, accentMuted, handleOpenChapter, handleOpenManga, isUnlocked],
   );
 
   return (
@@ -376,14 +381,12 @@ export default function UpdatesScreen() {
         </View>
 
         <View style={styles.headerActions}>
-          <Pressable
+          <AnimatedPressable
             onPress={() => void handleSyncUpdates()}
             disabled={syncing}
+            pressScale={0.92}
             hitSlop={layout.hitSlop}
-            style={({ pressed }) => [
-              styles.iconBtn,
-              pressed && styles.pressed,
-            ]}
+            style={styles.iconBtn}
             accessibilityLabel="Check for chapter updates"
           >
             {syncing ? (
@@ -391,25 +394,19 @@ export default function UpdatesScreen() {
             ) : (
               <Ionicons name="refresh" size={19} color={colors.textPrimary} />
             )}
-          </Pressable>
+          </AnimatedPressable>
 
           {isUnlocked ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success,
-                );
-                lockVault();
-              }}
+            <AnimatedPressable
+              onPress={lockVault}
+              pressScale={0.92}
+              haptic="medium"
               hitSlop={layout.hitSlop}
-              style={({ pressed }) => [
-                styles.lockBtn,
-                pressed && styles.pressed,
-              ]}
+              style={styles.lockBtn}
               accessibilityLabel="Lock Private Vault"
             >
-              <Ionicons name="lock-closed" size={15} color="#FFFFFF" />
-            </Pressable>
+              <Ionicons name="lock-closed-outline" size={17} color="#FFFFFF" />
+            </AnimatedPressable>
           ) : null}
         </View>
       </View>
@@ -419,7 +416,10 @@ export default function UpdatesScreen() {
         <View
           style={[
             styles.syncBanner,
-            { backgroundColor: accentMuted, borderColor: isUnlocked ? colors.vaultBorder : colors.border },
+            {
+              backgroundColor: accentMuted,
+              borderColor: isUnlocked ? colors.vaultBorder : colors.border,
+            },
           ]}
         >
           <ActivityIndicator size="small" color={accent} />
@@ -448,52 +448,59 @@ export default function UpdatesScreen() {
         </View>
       ) : null}
 
-      <SectionList
-        sections={sections}
-        keyExtractor={(item) => `${item.mangaKey}::${item.id}`}
-        renderItem={renderItem}
-        renderSectionHeader={({ section }) => (
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionHeaderText}>{section.title}</Text>
-          </View>
-        )}
-        stickySectionHeadersEnabled={false}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
-          sections.length === 0 && styles.emptyListContent,
-        ]}
-        refreshControl={
-          <RefreshControl
-            refreshing={syncing}
-            onRefresh={() => void handleSyncUpdates()}
-            tintColor={accent}
-          />
-        }
-        ListEmptyComponent={
-          loading ? (
-            <View style={styles.loaderWrap}>
-              <ActivityIndicator size="large" color={accent} />
+      <AnimatedPanel
+        transitionKey={isUnlocked ? 'vault' : 'normal'}
+        style={styles.panelFlex}
+      >
+        <SectionList
+          sections={sections}
+          keyExtractor={(item) => `${item.mangaKey}::${item.id}`}
+          renderItem={renderItem}
+          renderSectionHeader={({ section }) => (
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionHeaderText}>{section.title}</Text>
             </View>
-          ) : (
-            <EmptyState
-              icon="sparkles-outline"
-              accentColor={accent}
-              title={
-                isUnlocked ? 'No private chapter updates' : 'No chapter updates yet'
-              }
-              subtitle={
-                isUnlocked
-                  ? 'Pull to refresh to fetch the latest chapters for titles in your Private Vault.'
-                  : 'Add manga to your library and pull down to check for new chapters.'
-              }
-              actionLabel="Check for Updates"
-              onAction={() => void handleSyncUpdates()}
+          )}
+          stickySectionHeadersEnabled={false}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: layout.tabBarHeight + insets.bottom + spacing.xl },
+            sections.length === 0 && styles.emptyListContent,
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={syncing}
+              onRefresh={() => void handleSyncUpdates()}
+              tintColor={accent}
             />
-          )
-        }
-      />
+          }
+          ListEmptyComponent={
+            loading ? (
+              <View style={styles.loaderWrap}>
+                <ActivityIndicator size="large" color={accent} />
+              </View>
+            ) : (
+              <EmptyState
+                icon="sparkles-outline"
+                accentColor={accent}
+                title={
+                  isUnlocked
+                    ? 'No private chapter updates'
+                    : 'No chapter updates yet'
+                }
+                subtitle={
+                  isUnlocked
+                    ? 'Pull to refresh to fetch the latest chapters for titles in your Private Vault.'
+                    : 'Add manga to your library and pull down to check for new chapters.'
+                }
+                actionLabel="Check for Updates"
+                onAction={() => void handleSyncUpdates()}
+              />
+            )
+          }
+        />
+      </AnimatedPanel>
     </View>
   );
 }
@@ -502,6 +509,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.canvas,
+  },
+  panelFlex: {
+    flex: 1,
   },
   header: {
     flexDirection: 'row',
@@ -559,9 +569,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.vault,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.72,
   },
   syncBanner: {
     flexDirection: 'row',
@@ -638,9 +645,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: layout.hairline,
     borderColor: colors.borderSubtle,
-  },
-  rowPressed: {
-    backgroundColor: colors.cardPressed,
   },
   coverWrap: {
     width: 44,

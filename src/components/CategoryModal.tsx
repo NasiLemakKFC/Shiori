@@ -1,22 +1,29 @@
-import React, { useEffect, useState } from 'react';
+import React, {
+  type ComponentRef,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
+import Animated from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useLibraryStore } from '../store';
 import { colors, layout, radii, spacing, typography } from '../theme/tokens';
 import type { Category, LibraryManga } from '../types/manga';
+import {
+  AnimatedPressable,
+  AnimatedSheet,
+  LAYOUT_SPRING,
+  SpringCheckmark,
+} from './motion';
 
 export type CategoryModalMode = 'manage' | 'assign';
 
@@ -42,9 +49,13 @@ export function CategoryModal({
   const deleteCategory = useLibraryStore((s) => s.deleteCategory);
   const assignCategories = useLibraryStore((s) => s.assignCategories);
 
+  const renameInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const wasVisibleRef = useRef(false);
+
   const categories = isPrivate ? privateCategories : normalCategories;
   const accent = isPrivate ? colors.vault : colors.accent;
   const accentMuted = isPrivate ? colors.vaultMuted : colors.accentMuted;
+  const accentBorder = isPrivate ? colors.vaultBorder : colors.borderFocused;
 
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -53,16 +64,24 @@ export function CategoryModal({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+
     if (!visible) {
-      setNewName('');
-      setEditingId(null);
-      setEditingName('');
+      if (wasVisible) {
+        setNewName('');
+        setEditingId(null);
+        setEditingName('');
+      }
       return;
     }
-    if (mode === 'assign' && manga) {
-      setSelectedIds([...manga.categoryIds]);
-    } else {
-      setSelectedIds([]);
+
+    if (!wasVisible) {
+      if (mode === 'assign' && manga) {
+        setSelectedIds([...manga.categoryIds]);
+      } else {
+        setSelectedIds([]);
+      }
     }
   }, [visible, mode, manga]);
 
@@ -92,6 +111,9 @@ export function CategoryModal({
   const handleStartRename = (category: Category) => {
     setEditingId(category.id);
     setEditingName(category.name);
+    setTimeout(() => {
+      renameInputRef.current?.focus();
+    }, 40);
   };
 
   const handleCommitRename = async () => {
@@ -141,7 +163,6 @@ export function CategoryModal({
   };
 
   const toggleSelection = (categoryId: string) => {
-    void Haptics.selectionAsync();
     setSelectedIds((prev) =>
       prev.includes(categoryId)
         ? prev.filter((id) => id !== categoryId)
@@ -174,276 +195,278 @@ export function CategoryModal({
         : 'Library Categories';
 
   return (
-    <Modal
+    <AnimatedSheet
       visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
+      onClose={onClose}
+      accentBorderColor={isPrivate ? colors.vaultBorder : undefined}
+      maxHeight="84%"
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.backdrop}
-      >
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-
-        <View
-          style={[
-            styles.sheet,
-            isPrivate && { borderColor: colors.vaultBorder },
-          ]}
-        >
-          <BlurView
-            intensity={75}
-            tint="dark"
-            style={StyleSheet.absoluteFill}
-          />
-          <View style={styles.sheetTint} />
-
-          {/* Header */}
-          <View style={styles.header}>
-            <View style={styles.headerTitleWrap}>
-              {isPrivate ? (
-                <Ionicons
-                  name="lock-closed"
-                  size={16}
-                  color={colors.vault}
-                  style={styles.headerIcon}
-                />
-              ) : null}
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {title}
-              </Text>
-            </View>
-            <Pressable
-              onPress={onClose}
-              hitSlop={layout.hitSlop}
-              style={styles.closeBtn}
-              accessibilityLabel="Close"
-            >
-              <Ionicons name="close" size={20} color={colors.textSecondary} />
-            </Pressable>
-          </View>
-
-          {mode === 'assign' && manga ? (
-            <Text style={styles.mangaSubtitle} numberOfLines={1}>
-              {manga.title}
-            </Text>
-          ) : null}
-
-          {/* Add new category input */}
-          <View style={styles.addRow}>
-            <TextInput
-              value={newName}
-              onChangeText={setNewName}
-              placeholder={
-                isPrivate ? 'New private category...' : 'New category name...'
-              }
-              placeholderTextColor={colors.textTertiary}
-              style={styles.input}
-              returnKeyType="done"
-              onSubmitEditing={() => void handleCreate()}
-              maxLength={40}
+      {/* Header */}
+      <View style={styles.header}>
+        <View style={styles.headerTitleWrap}>
+          {isPrivate ? (
+            <Ionicons
+              name="lock-closed"
+              size={16}
+              color={colors.vault}
+              style={styles.headerIcon}
             />
-            <Pressable
-              onPress={() => void handleCreate()}
-              disabled={!newName.trim() || busy}
-              style={({ pressed }) => [
-                styles.addButton,
-                { backgroundColor: accent },
-                (!newName.trim() || busy) && styles.disabledBtn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons name="add" size={20} color="#FFFFFF" />
-            </Pressable>
+          ) : null}
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {title}
+          </Text>
+        </View>
+        <AnimatedPressable
+          onPress={onClose}
+          hitSlop={layout.hitSlop}
+          pressScale={0.9}
+          haptic="selection"
+          style={styles.closeBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        >
+          <Ionicons name="close" size={19} color={colors.textSecondary} />
+        </AnimatedPressable>
+      </View>
+
+      {mode === 'assign' && manga ? (
+        <Text style={styles.mangaSubtitle} numberOfLines={1}>
+          {manga.title}
+        </Text>
+      ) : null}
+
+      {/* Add new category input */}
+      <View style={styles.addRow}>
+        <TextInput
+          value={newName}
+          onChangeText={setNewName}
+          placeholder={
+            isPrivate ? 'New private category...' : 'New category name...'
+          }
+          placeholderTextColor={colors.textTertiary}
+          style={styles.input}
+          returnKeyType="done"
+          onSubmitEditing={() => void handleCreate()}
+          maxLength={40}
+        />
+        <AnimatedPressable
+          onPress={() => void handleCreate()}
+          disabled={!newName.trim() || busy}
+          pressScale={0.93}
+          haptic="light"
+          style={[
+            styles.addButton,
+            { backgroundColor: accent },
+            (!newName.trim() || busy) && styles.disabledBtn,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Add category"
+        >
+          <Ionicons name="add" size={20} color="#FFFFFF" />
+        </AnimatedPressable>
+      </View>
+
+      {/* Categories list */}
+      <ScrollView
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {categories.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Ionicons
+              name="folder-open-outline"
+              size={24}
+              color={colors.textTertiary}
+            />
+            <Text style={styles.emptyText}>
+              {isPrivate
+                ? 'No private categories yet. Create one above.'
+                : 'No categories yet. Create one above to organize your library.'}
+            </Text>
           </View>
+        ) : (
+          categories.map((cat) => {
+            const isSelected = selectedIds.includes(cat.id);
+            const isEditing = editingId === cat.id;
 
-          {/* Categories list */}
-          <ScrollView
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-          >
-            {categories.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Ionicons
-                  name="folder-open-outline"
-                  size={24}
-                  color={colors.textTertiary}
-                />
-                <Text style={styles.emptyText}>
-                  {isPrivate
-                    ? 'No private categories yet. Create one above.'
-                    : 'No categories yet. Create one above to organize your library.'}
-                </Text>
-              </View>
-            ) : (
-              categories.map((cat) => {
-                const isSelected = selectedIds.includes(cat.id);
-                const isEditing = editingId === cat.id;
-
-                if (mode === 'assign') {
-                  return (
-                    <Pressable
-                      key={cat.id}
-                      onPress={() => toggleSelection(cat.id)}
-                      style={({ pressed }) => [
-                        styles.row,
-                        isSelected && {
-                          backgroundColor: accentMuted,
-                          borderColor: isPrivate
-                            ? colors.vaultBorder
-                            : colors.borderFocused,
-                        },
-                        pressed && styles.pressed,
+            if (mode === 'assign') {
+              return (
+                <Animated.View key={cat.id} layout={LAYOUT_SPRING}>
+                  <AnimatedPressable
+                    onPress={() => toggleSelection(cat.id)}
+                    pressScale={0.98}
+                    pressOpacity={0.92}
+                    haptic="selection"
+                    style={[
+                      styles.row,
+                      isSelected && {
+                        backgroundColor: accentMuted,
+                        borderColor: accentBorder,
+                      },
+                    ]}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: isSelected }}
+                    accessibilityLabel={cat.name}
+                  >
+                    <SpringCheckmark
+                      checked={isSelected}
+                      accentColor={accent}
+                    />
+                    <Text
+                      style={[
+                        styles.rowText,
+                        isSelected && styles.rowTextSelected,
                       ]}
+                      numberOfLines={1}
+                    >
+                      {cat.name}
+                    </Text>
+                  </AnimatedPressable>
+                </Animated.View>
+              );
+            }
+
+            return (
+              <Animated.View
+                key={cat.id}
+                layout={LAYOUT_SPRING}
+                style={styles.row}
+              >
+                {isEditing ? (
+                  <>
+                    <TextInput
+                      ref={renameInputRef}
+                      value={editingName}
+                      onChangeText={setEditingName}
+                      autoFocus
+                      style={[styles.inlineInput, { borderBottomColor: accent }]}
+                      returnKeyType="done"
+                      onSubmitEditing={() => void handleCommitRename()}
+                      maxLength={40}
+                    />
+                    <AnimatedPressable
+                      onPress={() => void handleCommitRename()}
+                      hitSlop={layout.hitSlop}
+                      pressScale={0.88}
+                      haptic="light"
+                      style={styles.iconAction}
+                      accessibilityRole="button"
+                      accessibilityLabel="Save rename"
                     >
                       <Ionicons
-                        name={isSelected ? 'checkbox' : 'square-outline'}
-                        size={22}
-                        color={isSelected ? accent : colors.textTertiary}
+                        name="checkmark"
+                        size={20}
+                        color={colors.success}
                       />
-                      <Text style={styles.rowText} numberOfLines={1}>
-                        {cat.name}
-                      </Text>
-                    </Pressable>
-                  );
-                }
+                    </AnimatedPressable>
+                    <AnimatedPressable
+                      onPress={() => setEditingId(null)}
+                      hitSlop={layout.hitSlop}
+                      pressScale={0.88}
+                      haptic="selection"
+                      style={styles.iconAction}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel rename"
+                    >
+                      <Ionicons
+                        name="close"
+                        size={20}
+                        color={colors.textTertiary}
+                      />
+                    </AnimatedPressable>
+                  </>
+                ) : (
+                  <>
+                    <Ionicons
+                      name="pricetag-outline"
+                      size={18}
+                      color={accent}
+                    />
+                    <Text style={styles.rowText} numberOfLines={1}>
+                      {cat.name}
+                    </Text>
+                    <AnimatedPressable
+                      onPress={() => handleStartRename(cat)}
+                      hitSlop={layout.hitSlop}
+                      pressScale={0.88}
+                      haptic="selection"
+                      style={styles.iconAction}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Rename ${cat.name}`}
+                    >
+                      <Ionicons
+                        name="pencil-outline"
+                        size={18}
+                        color={colors.textSecondary}
+                      />
+                    </AnimatedPressable>
+                    <AnimatedPressable
+                      onPress={() => handleDelete(cat)}
+                      hitSlop={layout.hitSlop}
+                      pressScale={0.88}
+                      haptic="light"
+                      style={styles.iconAction}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Delete ${cat.name}`}
+                    >
+                      <Ionicons
+                        name="trash-outline"
+                        size={18}
+                        color={colors.danger}
+                      />
+                    </AnimatedPressable>
+                  </>
+                )}
+              </Animated.View>
+            );
+          })
+        )}
+      </ScrollView>
 
-                return (
-                  <View key={cat.id} style={styles.row}>
-                    {isEditing ? (
-                      <>
-                        <TextInput
-                          value={editingName}
-                          onChangeText={setEditingName}
-                          autoFocus
-                          style={styles.inlineInput}
-                          returnKeyType="done"
-                          onSubmitEditing={() => void handleCommitRename()}
-                          maxLength={40}
-                        />
-                        <Pressable
-                          onPress={() => void handleCommitRename()}
-                          hitSlop={layout.hitSlop}
-                          style={styles.iconAction}
-                        >
-                          <Ionicons
-                            name="checkmark"
-                            size={20}
-                            color={colors.success}
-                          />
-                        </Pressable>
-                        <Pressable
-                          onPress={() => setEditingId(null)}
-                          hitSlop={layout.hitSlop}
-                          style={styles.iconAction}
-                        >
-                          <Ionicons
-                            name="close"
-                            size={20}
-                            color={colors.textTertiary}
-                          />
-                        </Pressable>
-                      </>
-                    ) : (
-                      <>
-                        <Ionicons
-                          name="pricetag-outline"
-                          size={18}
-                          color={accent}
-                        />
-                        <Text style={styles.rowText} numberOfLines={1}>
-                          {cat.name}
-                        </Text>
-                        <Pressable
-                          onPress={() => handleStartRename(cat)}
-                          hitSlop={layout.hitSlop}
-                          style={styles.iconAction}
-                          accessibilityLabel={`Rename ${cat.name}`}
-                        >
-                          <Ionicons
-                            name="pencil-outline"
-                            size={18}
-                            color={colors.textSecondary}
-                          />
-                        </Pressable>
-                        <Pressable
-                          onPress={() => handleDelete(cat)}
-                          hitSlop={layout.hitSlop}
-                          style={styles.iconAction}
-                          accessibilityLabel={`Delete ${cat.name}`}
-                        >
-                          <Ionicons
-                            name="trash-outline"
-                            size={18}
-                            color={colors.danger}
-                          />
-                        </Pressable>
-                      </>
-                    )}
-                  </View>
-                );
-              })
-            )}
-          </ScrollView>
-
-          {/* Footer CTA */}
-          <View style={styles.footer}>
-            {mode === 'assign' ? (
-              <Pressable
-                onPress={() => void handleSaveAssignment()}
-                disabled={busy}
-                style={({ pressed }) => [
-                  styles.primaryBtn,
-                  { backgroundColor: accent },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.primaryBtnText}>Save Categories</Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                onPress={onClose}
-                style={({ pressed }) => [
-                  styles.secondaryBtn,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.secondaryBtnText}>Done</Text>
-              </Pressable>
-            )}
-          </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+      {/* Footer CTA */}
+      <View style={styles.footer}>
+        {mode === 'assign' ? (
+          <AnimatedPressable
+            onPress={() => void handleSaveAssignment()}
+            disabled={busy}
+            pressScale={0.975}
+            haptic="medium"
+            style={[
+              styles.primaryBtn,
+              { backgroundColor: accent },
+              busy && styles.disabledBtn,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Save Categories"
+          >
+            <Text style={styles.primaryBtnText}>Save Categories</Text>
+          </AnimatedPressable>
+        ) : (
+          <AnimatedPressable
+            onPress={onClose}
+            pressScale={0.975}
+            haptic="selection"
+            style={styles.secondaryBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Done"
+          >
+            <Text style={styles.secondaryBtnText}>Done</Text>
+          </AnimatedPressable>
+        )}
+      </View>
+    </AnimatedSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
-  },
-  sheet: {
-    borderRadius: radii.xl,
-    overflow: 'hidden',
-    borderWidth: layout.hairline,
-    borderColor: colors.border,
-    maxHeight: '78%',
-  },
-  sheetTint: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(13, 13, 15, 0.82)',
-  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
+    paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
   },
   headerTitleWrap: {
@@ -453,17 +476,19 @@ const styles = StyleSheet.create({
     paddingRight: spacing.sm,
   },
   headerIcon: {
-    marginRight: spacing.xs,
+    marginRight: spacing.xs + 2,
   },
   headerTitle: {
     ...typography.headline,
     color: colors.textPrimary,
   },
   closeBtn: {
-    width: 30,
-    height: 30,
+    width: 34,
+    height: 34,
     borderRadius: radii.pill,
     backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -482,7 +507,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    height: 42,
+    height: 44,
     borderRadius: radii.md,
     backgroundColor: colors.input,
     borderWidth: layout.hairline,
@@ -492,20 +517,17 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   addButton: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   disabledBtn: {
-    opacity: 0.4,
-  },
-  pressed: {
-    opacity: 0.78,
+    opacity: 0.42,
   },
   list: {
-    maxHeight: 280,
+    maxHeight: 290,
   },
   listContent: {
     paddingHorizontal: spacing.lg,
@@ -527,9 +549,10 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 48,
     gap: spacing.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.sm + 2,
     borderRadius: radii.md,
     backgroundColor: colors.card,
     borderWidth: layout.hairline,
@@ -541,6 +564,9 @@ const styles = StyleSheet.create({
     flex: 1,
     fontWeight: '500',
   },
+  rowTextSelected: {
+    fontWeight: '600',
+  },
   inlineInput: {
     flex: 1,
     color: colors.textPrimary,
@@ -550,27 +576,29 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.accent,
   },
   iconAction: {
-    padding: spacing.xs,
+    padding: spacing.xs + 2,
   },
   footer: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.xs,
     borderTopWidth: layout.hairline,
     borderTopColor: colors.borderSubtle,
   },
   primaryBtn: {
-    height: 46,
-    borderRadius: radii.md,
+    height: 48,
+    borderRadius: radii.md + 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryBtnText: {
     ...typography.callout,
-    fontWeight: '600',
+    fontWeight: '700',
     color: '#FFFFFF',
   },
   secondaryBtn: {
-    height: 44,
-    borderRadius: radii.md,
+    height: 46,
+    borderRadius: radii.md + 2,
     backgroundColor: colors.card,
     borderWidth: layout.hairline,
     borderColor: colors.border,
