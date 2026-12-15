@@ -1,0 +1,99 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    name: Build Standalone Mihon.ipa
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate native iOS project (Expo Prebuild)
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-macos15-${{ hashFiles('ios/Podfile.lock', 'ios/Podfile', 'package-lock.json') }}
+          restore-keys: |
+            pods-macos15-
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build unsigned Release Mihon.app (embedded Hermes bundle)
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          xcodebuild \
+            -workspace ios/Mihon.xcworkspace \
+            -scheme Mihon \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Package Mihon.ipa
+        run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/Mihon.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: Mihon.app not found at $APP_PATH"
+            exit 1
+          fi
+          if [ ! -f "$APP_PATH/main.jsbundle" ]; then
+            echo "Warning: main.jsbundle not found directly inside Mihon.app; listing bundle contents:"
+            ls -la "$APP_PATH"
+          fi
+          rm -rf build_ipa Mihon.ipa
+          mkdir -p build_ipa/Payload
+          cp -R "$APP_PATH" build_ipa/Payload/Mihon.app
+          cd build_ipa
+          zip -r -y ../Mihon.ipa Payload
+          cd ..
+          ls -lh Mihon.ipa
+
+      - name: Upload Mihon.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mihon-iOS-IPA
+          path: Mihon.ipa
+          retention-days: 30
+
+      - name: Attach Mihon.ipa to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Mihon.ipa
+          generate_release_notes: true

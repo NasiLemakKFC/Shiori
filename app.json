@@ -12,7 +12,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.mihon.ios",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Mihon uses Face ID to unlock your Private Library and Private History."
+        "NSFaceIDUsageDescription": "Mihon uses Face ID to unlock your Private Library and Private History.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
@@ -32,7 +33,8 @@
       "expo-image",
       "expo-sqlite",
       "expo-secure-store",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-local-authentication"
     ]
   }
 }
