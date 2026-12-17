@@ -34,7 +34,8 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-status-bar",
-      "expo-local-authentication"
+      "expo-local-authentication",
+      "./plugins/withSafeAnimatedImages"
     ]
   }
 }

@@ -216,6 +216,8 @@ interface WebtoonPanelItemProps {
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
   isVisible: boolean;
+  isNearVisible: boolean;
+  isPrimaryAnimated: boolean;
   isAppActive: boolean;
 }
 
@@ -228,6 +230,8 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
     sharedHeaders,
     backgroundColor,
     isVisible,
+    isNearVisible,
+    isPrimaryAnimated,
     isAppActive,
   }) => {
     const [ratio, setRatio] = useState<number>(() => getInitialRatio(page));
@@ -239,6 +243,7 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
     );
     const wasAnimatedMountedRef = useRef(false);
 
+    const isStaticUrl = isDefinitelyStaticImageUrl(page.imageUrl);
     const hasKnownDimensions =
       (typeof page.width === 'number' &&
         typeof page.height === 'number' &&
@@ -246,11 +251,19 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
         page.height > 0) ||
       aspectRatioCache.has(page.imageUrl);
 
-    // Known animated panels (GIF/APNG/animated WebP) mount <Image> ONLY while visible
-    // and foregrounded, and unmount offscreen so iOS releases 100% of SDAnimatedImage
-    // frame buffers instead of pinning them in RAM while cells sit in FlatList's window.
-    // The outer panelContainer preserves the exact cached height so scrolling never jumps.
-    const shouldMountImage = !isAnimated || (isVisible && isAppActive);
+    // Strict RAM mounting policy:
+    // - Known animated panels (.gif/.apng/confirmed animated .webp): ONLY mount the single
+    //   primary visible animated panel while foregrounded so two animated panels never
+    //   compete for iOS RAM simultaneously.
+    // - Unconfirmed .webp / extensionless URLs: ONLY mount while visible & foregrounded
+    //   (never decoded off-screen before the user reaches the panel).
+    // - Static .jpg/.jpeg/.png/.bmp panels: mount within [minVisibleIdx - 1, maxVisibleIdx + 1],
+    //   preserving exact cached containerHeight outside that window for zero scroll jump.
+    const shouldMountImage = isAnimated
+      ? isVisible && isAppActive && isPrimaryAnimated
+      : !isStaticUrl
+        ? isVisible && isAppActive
+        : isNearVisible;
 
     // Sync state if recycled cell receives a different page URL
     useEffect(() => {
@@ -614,49 +627,58 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       }));
     }, [isContinuousMode, chaptersStream, pages, headers, chapterLabel]);
 
-    // Seed initial visible keys so an animated panel on the opening screen mounts
-    // immediately without waiting for the first scroll/viewability callback.
-    const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => {
-      const initial = new Set<string>();
-      if (streamItems.length > 0) {
-        const start = Math.max(
-          0,
-          Math.min(streamItems.length - 1, initialPageIndex)
-        );
-        const end = Math.min(streamItems.length - 1, start + 1);
+    // Seed initial visibility state so opening-screen panels mount immediately
+    // without waiting for the first scroll/viewability callback.
+    const buildInitialVisibility = (
+      items: readonly WebtoonStreamItem[],
+      startIdx: number
+    ) => {
+      const keys = new Set<string>();
+      let minVisibleIndex = 0;
+      let maxVisibleIndex = 0;
+      let primaryAnimatedKey: string | null = null;
+      if (items.length > 0) {
+        const start = Math.max(0, Math.min(items.length - 1, startIdx));
+        const end = Math.min(items.length - 1, start + 1);
+        minVisibleIndex = start;
+        maxVisibleIndex = end;
         for (let i = start; i <= end; i++) {
-          const item = streamItems[i];
+          const item = items[i];
           if (item?.type === 'page') {
-            initial.add(item.key);
+            keys.add(item.key);
+            if (
+              primaryAnimatedKey === null &&
+              isLikelyAnimatedImageUrl(item.page.imageUrl)
+            ) {
+              primaryAnimatedKey = item.key;
+            }
           }
         }
       }
-      return initial;
-    });
-    const visibleKeysRef = useRef<ReadonlySet<string>>(visibleKeys);
+      return {
+        visibleKeys: keys as ReadonlySet<string>,
+        minVisibleIndex,
+        maxVisibleIndex,
+        primaryAnimatedKey,
+      };
+    };
+
+    const [visibility, setVisibility] = useState(() =>
+      buildInitialVisibility(streamItems, initialPageIndex)
+    );
+    const visibilityRef = useRef(visibility);
     const hasViewabilityFiredRef = useRef(false);
 
     useEffect(() => {
       if (
         !hasViewabilityFiredRef.current &&
-        visibleKeysRef.current.size === 0 &&
+        visibilityRef.current.visibleKeys.size === 0 &&
         streamItems.length > 0
       ) {
-        const initial = new Set<string>();
-        const start = Math.max(
-          0,
-          Math.min(streamItems.length - 1, initialPageIndex)
-        );
-        const end = Math.min(streamItems.length - 1, start + 1);
-        for (let i = start; i <= end; i++) {
-          const item = streamItems[i];
-          if (item?.type === 'page') {
-            initial.add(item.key);
-          }
-        }
-        if (initial.size > 0) {
-          visibleKeysRef.current = initial;
-          setVisibleKeys(initial);
+        const next = buildInitialVisibility(streamItems, initialPageIndex);
+        if (next.visibleKeys.size > 0) {
+          visibilityRef.current = next;
+          setVisibility(next);
         }
       }
     }, [streamItems, initialPageIndex]);
@@ -1064,10 +1086,15 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     >(({ viewableItems }) => {
       hasViewabilityFiredRef.current = true;
       if (viewableItems.length === 0) {
-        if (visibleKeysRef.current.size > 0) {
-          const empty = new Set<string>();
-          visibleKeysRef.current = empty;
-          setVisibleKeys(empty);
+        if (visibilityRef.current.visibleKeys.size > 0) {
+          const empty = {
+            visibleKeys: new Set<string>() as ReadonlySet<string>,
+            minVisibleIndex: visibilityRef.current.minVisibleIndex,
+            maxVisibleIndex: visibilityRef.current.maxVisibleIndex,
+            primaryAnimatedKey: null,
+          };
+          visibilityRef.current = empty;
+          setVisibility(empty);
         }
         return;
       }
@@ -1079,13 +1106,30 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         { type: 'page' }
       > | null = null;
       const nextVisibleKeys = new Set<string>();
+      let minVisibleIndex = Number.POSITIVE_INFINITY;
+      let maxVisibleIndex = -1;
+      let primaryAnimatedKey: string | null = null;
 
       for (const token of viewableItems) {
         const item = token.item as WebtoonStreamItem | undefined;
+        if (typeof token.index === 'number') {
+          if (token.index < minVisibleIndex) {
+            minVisibleIndex = token.index;
+          }
+          if (token.index > maxVisibleIndex) {
+            maxVisibleIndex = token.index;
+          }
+        }
         if (!item || item.type !== 'page') {
           continue;
         }
         nextVisibleKeys.add(item.key);
+        if (
+          primaryAnimatedKey === null &&
+          isLikelyAnimatedImageUrl(item.page.imageUrl)
+        ) {
+          primaryAnimatedKey = item.key;
+        }
         if (firstVisiblePage === null) {
           firstVisiblePage = item;
         }
@@ -1099,20 +1143,37 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         }
       }
 
-      // Only update visibleKeys state when the visible page set actually changes
-      const prevVisible = visibleKeysRef.current;
-      let visibleChanged = prevVisible.size !== nextVisibleKeys.size;
-      if (!visibleChanged) {
+      if (!Number.isFinite(minVisibleIndex)) {
+        minVisibleIndex = visibilityRef.current.minVisibleIndex;
+      }
+      if (maxVisibleIndex < 0) {
+        maxVisibleIndex = visibilityRef.current.maxVisibleIndex;
+      }
+
+      // Only update visibility state when keys, index bounds, or primary animated key change
+      const prev = visibilityRef.current;
+      let changed =
+        prev.visibleKeys.size !== nextVisibleKeys.size ||
+        prev.minVisibleIndex !== minVisibleIndex ||
+        prev.maxVisibleIndex !== maxVisibleIndex ||
+        prev.primaryAnimatedKey !== primaryAnimatedKey;
+      if (!changed) {
         for (const key of nextVisibleKeys) {
-          if (!prevVisible.has(key)) {
-            visibleChanged = true;
+          if (!prev.visibleKeys.has(key)) {
+            changed = true;
             break;
           }
         }
       }
-      if (visibleChanged) {
-        visibleKeysRef.current = nextVisibleKeys;
-        setVisibleKeys(nextVisibleKeys);
+      if (changed) {
+        const nextVisibility = {
+          visibleKeys: nextVisibleKeys as ReadonlySet<string>,
+          minVisibleIndex,
+          maxVisibleIndex,
+          primaryAnimatedKey,
+        };
+        visibilityRef.current = nextVisibility;
+        setVisibility(nextVisibility);
       }
 
       if (firstVisiblePage) {
@@ -1301,7 +1362,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
     const keyExtractor = useCallback((item: WebtoonStreamItem) => item.key, []);
 
     const renderItem = useCallback(
-      ({ item }: ListRenderItemInfo<WebtoonStreamItem>) => {
+      ({ item, index }: ListRenderItemInfo<WebtoonStreamItem>) => {
         if (item.type === 'divider') {
           return (
             <WebtoonChapterDivider
@@ -1311,6 +1372,14 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             />
           );
         }
+        const isVisible = visibility.visibleKeys.has(item.key);
+        const isNearVisible =
+          index >= visibility.minVisibleIndex - 1 &&
+          index <= visibility.maxVisibleIndex + 1;
+        const isPrimaryAnimated =
+          visibility.primaryAnimatedKey === null ||
+          visibility.primaryAnimatedKey === item.key;
+
         return (
           <WebtoonPanelItem
             page={item.page}
@@ -1319,12 +1388,14 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             cropBorders={cropBorders}
             sharedHeaders={item.headers}
             backgroundColor={backgroundColor}
-            isVisible={visibleKeys.has(item.key)}
+            isVisible={isVisible}
+            isNearVisible={isNearVisible}
+            isPrimaryAnimated={isPrimaryAnimated}
             isAppActive={isAppActive}
           />
         );
       },
-      [panelWidth, panelGap, cropBorders, backgroundColor, visibleKeys, isAppActive]
+      [panelWidth, panelGap, cropBorders, backgroundColor, visibility, isAppActive]
     );
 
     const handleToggleAutoScrollPause = useCallback(() => {
@@ -1527,11 +1598,11 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
               contentInsetAdjustmentBehavior="never"
               overScrollMode="always"
               bounces
-              windowSize={3}
-              initialNumToRender={3}
-              maxToRenderPerBatch={2}
+              windowSize={2}
+              initialNumToRender={2}
+              maxToRenderPerBatch={1}
               updateCellsBatchingPeriod={50}
-              removeClippedSubviews={false}
+              removeClippedSubviews={true}
               viewabilityConfig={viewabilityConfig}
               onViewableItemsChanged={onViewableItemsChanged}
               onScroll={handleScroll}

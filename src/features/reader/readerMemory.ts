@@ -8,8 +8,8 @@ import { Image } from 'expo-image';
  * (unbounded), which allows decoded webtoon strips and animated GIF/WebP frames
  * to accumulate until iOS Jetsam terminates the app with an OOM crash.
  */
-const IOS_MAX_MEMORY_COST_BYTES = 48 * 1024 * 1024; // 48 MB
-const IOS_MAX_MEMORY_COUNT = 12;
+const IOS_MAX_MEMORY_COST_BYTES = 24 * 1024 * 1024; // 24 MB
+const IOS_MAX_MEMORY_COUNT = 8;
 const IOS_MAX_DISK_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB
 
 const MAX_KNOWN_ANIMATED_URLS = 300;

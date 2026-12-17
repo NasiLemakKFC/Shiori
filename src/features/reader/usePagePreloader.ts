@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { Image } from 'expo-image';
 import type { PageImage } from '../../types/manga';
-import { isLikelyAnimatedImageUrl } from './readerMemory';
+import { isDefinitelyStaticImageUrl } from './readerMemory';
 
-const MIN_PRELOAD_COUNT = 3;
-const MAX_PRELOAD_COUNT = 5;
-const DEFAULT_PRELOAD_COUNT = 4;
+const MIN_PRELOAD_COUNT = 1;
+const MAX_PRELOAD_COUNT = 2;
+const DEFAULT_PRELOAD_COUNT = 2;
 const MAX_TRACKED_URLS = 600;
 
 export interface UsePagePreloaderOptions {
@@ -113,9 +113,10 @@ export function usePagePreloader({
         continue;
       }
 
-      // Avoid prefetching heavy animated GIF/APNG panels multiple pages ahead;
-      // only warm disk cache when an animated panel is the immediate next page.
-      if (i > startIndex && isLikelyAnimatedImageUrl(url)) {
+      // Only prefetch confirmed static formats (.jpg/.jpeg/.png/.bmp).
+      // SDWebImagePrefetcher decodes images in the background even with cachePolicy: 'disk',
+      // so prefetching .gif/.apng/.webp/extensionless URLs can OOM iOS off-screen.
+      if (!isDefinitelyStaticImageUrl(url)) {
         continue;
       }
 

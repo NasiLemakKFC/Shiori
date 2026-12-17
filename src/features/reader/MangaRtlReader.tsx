@@ -152,9 +152,12 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     );
     const wasAnimatedMountedRef = useRef(false);
 
-    // Mount animated GIF/WebP pages ONLY while active & foregrounded; unmount offscreen
-    // so iOS releases 100% of SDAnimatedImage frame buffers from RAM.
-    const shouldMountImage = !isAnimated || (isActive && isAppActive);
+    // Strict RAM policy: animated panels AND non-static URLs (.webp / extensionless)
+    // mount <Image> ONLY while active & foregrounded so off-screen animated pages
+    // never decode into iOS RAM before the user reaches them.
+    const isStaticUrl = isDefinitelyStaticImageUrl(page.imageUrl);
+    const shouldMountImage =
+      isAnimated || !isStaticUrl ? isActive && isAppActive : true;
 
     const scale = useSharedValue(MIN_ZOOM);
     const savedScale = useSharedValue(MIN_ZOOM);
@@ -907,9 +910,9 @@ export const MangaRtlReader = forwardRef<
           contentInsetAdjustmentBehavior="never"
           initialScrollIndex={clampedInitial}
           getItemLayout={getItemLayout}
-          windowSize={3}
-          initialNumToRender={2}
-          maxToRenderPerBatch={2}
+          windowSize={2}
+          initialNumToRender={1}
+          maxToRenderPerBatch={1}
           removeClippedSubviews={false}
           viewabilityConfig={viewabilityConfig}
           onViewableItemsChanged={onViewableItemsChanged}
