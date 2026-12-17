@@ -1,7 +1,7 @@
 import { StyleSheet, type TextStyle } from 'react-native';
 
 /**
- * Mihon iOS AMOLED Dark Design System
+ * Shiori iOS AMOLED Dark Design System
  * Modeled after Komikku's clean dark minimalism with true #000000 OLED canvas.
  */
 export const colors = {

@@ -12,7 +12,7 @@ import {
 
 export const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
 export const ANILIST_REDIRECT_URI = 'https://anilist.co/api/v2/oauth/pin';
-export const ANILIST_CALLBACK_URI = 'http://localhost/mihon-anilist-callback';
+export const ANILIST_CALLBACK_URI = 'http://localhost/shiori-anilist-callback';
 
 export function buildAnilistAuthorizeUrl(clientId: string): string {
   const params = new URLSearchParams({

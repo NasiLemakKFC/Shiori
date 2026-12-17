@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Mihon",
-    "slug": "mihon",
-    "scheme": "mihon",
+    "name": "Shiori",
+    "slug": "shiori",
+    "scheme": "shiori",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,15 +10,15 @@
     "backgroundColor": "#000000",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.mihon.ios",
+      "bundleIdentifier": "com.shiori.ios",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Mihon uses Face ID to unlock your Private Library and Private History.",
+        "NSFaceIDUsageDescription": "Shiori uses Face ID to unlock your Private Library and Private History.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#000000",
+        "backgroundColor": "#F5F6FA",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

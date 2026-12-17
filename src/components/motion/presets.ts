@@ -6,7 +6,7 @@ import {
 } from 'react-native-reanimated';
 
 /**
- * Finely tuned iOS-calibrated Reanimated 4 physics presets for Mihon.
+ * Finely tuned iOS-calibrated Reanimated 4 physics presets for Shiori.
  * All springs are critically/near-critically damped for crisp 60/120fps
  * feel without rubbery overshoot or jank.
  */

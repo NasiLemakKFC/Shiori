@@ -486,7 +486,7 @@ export function TrackerSetupModal({
                   PIN page.
                 </Text>
                 <Text style={styles.instructionLine}>
-                  3. Return to Mihon, paste the token below, and tap Verify &amp;
+                  3. Return to Shiori, paste the token below, and tap Verify &amp;
                   Connect.
                 </Text>
               </View>
@@ -613,7 +613,7 @@ export function TrackerSetupModal({
                       (or just the code= value).
                     </Text>
                     <Text style={styles.instructionLine}>
-                      3. Return to Mihon, paste it below, and tap Verify &amp;
+                      3. Return to Shiori, paste it below, and tap Verify &amp;
                       Connect.
                     </Text>
                   </View>
@@ -655,7 +655,7 @@ export function TrackerSetupModal({
                       setMalCallbackInput(text);
                       if (errorText) setErrorText(null);
                     }}
-                    placeholder="Paste http://localhost/mihon-mal-callback?code=... or code"
+                    placeholder="Paste http://localhost/shiori-mal-callback?code=... or code"
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}

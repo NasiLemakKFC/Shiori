@@ -605,7 +605,7 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
 
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Enable Biometric Unlock for Mihon Vault',
+        promptMessage: 'Enable Biometric Unlock for Shiori Vault',
         cancelLabel: 'Cancel',
         disableDeviceFallback: false,
       });

@@ -1,5 +1,5 @@
 /**
- * Offline chapter download types for Mihon.
+ * Offline chapter download types for Shiori.
  *
  * Privacy invariant:
  * - Every download record carries `isPrivate: boolean` synced with `manga.is_private`.

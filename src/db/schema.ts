@@ -1,5 +1,5 @@
 /**
- * Mihon SQLite Schema Definition (expo-sqlite)
+ * Shiori SQLite Schema Definition (expo-sqlite)
  *
  * Privacy invariant:
  * - `manga.is_private` (0 | 1) and `reading_history.is_private` (0 | 1) are indexed
@@ -227,7 +227,7 @@ export interface SQLiteExecutor {
 }
 
 /**
- * Initializes all Mihon SQLite tables, PRAGMAs, and privacy-isolated indexes.
+ * Initializes all Shiori SQLite tables, PRAGMAs, and privacy-isolated indexes.
  */
 export async function initializeSchema(db: SQLiteExecutor): Promise<void> {
   for (const statement of PRAGMA_STATEMENTS) {

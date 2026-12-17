@@ -78,7 +78,7 @@ export function getDbSync(): SQLite.SQLiteDatabase | null {
 }
 
 /**
- * Returns the singleton Mihon SQLite database connection.
+ * Returns the singleton Shiori SQLite database connection.
  * Opens `mihon.db` and runs `initializeSchema(db)` (WAL pragma, foreign keys,
  * tables, and privacy-isolated indexes) exactly once across concurrent callers.
  */

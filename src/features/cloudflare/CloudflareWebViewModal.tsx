@@ -29,7 +29,7 @@ export interface CloudflareWebViewModalProps {
 }
 
 interface CookieCapturePayload {
-  type: 'MIHON_CF_COOKIES';
+  type: 'SHIORI_CF_COOKIES';
   cookies: string;
   userAgent?: string;
 }
@@ -38,14 +38,14 @@ const READ_COOKIES_SCRIPT = `
 (function() {
   try {
     var payload = {
-      type: 'MIHON_CF_COOKIES',
+      type: 'SHIORI_CF_COOKIES',
       cookies: document.cookie || '',
       userAgent: navigator.userAgent || ''
     };
     window.ReactNativeWebView.postMessage(JSON.stringify(payload));
   } catch (e) {
     window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: 'MIHON_CF_COOKIES',
+      type: 'SHIORI_CF_COOKIES',
       cookies: '',
       userAgent: ''
     }));
@@ -136,7 +136,7 @@ export function CloudflareWebViewModal({
     (event: WebViewMessageEvent) => {
       try {
         const parsed = JSON.parse(event.nativeEvent.data) as Partial<CookieCapturePayload>;
-        if (parsed.type !== 'MIHON_CF_COOKIES') {
+        if (parsed.type !== 'SHIORI_CF_COOKIES') {
           return;
         }
         clearCaptureTimeout();

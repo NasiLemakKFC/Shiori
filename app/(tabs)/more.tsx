@@ -939,7 +939,7 @@ export default function MoreScreen() {
 
         {/* Footer */}
         <View style={styles.footer}>
-          <Text style={styles.footerTitle}>Mihon for iOS</Text>
+          <Text style={styles.footerTitle}>Shiori for iOS</Text>
           <Text style={styles.footerMeta}>
             Version 1.0.0 · AMOLED Dark · 4 Sources Built-in
           </Text>

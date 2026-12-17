@@ -8,7 +8,7 @@ import { omegaScansSource } from './omegascans';
 import { CloudflareRequiredError, type MangaSource } from './types';
 
 /**
- * All registered manga sources in Mihon.
+ * All registered manga sources in Shiori.
  */
 export const SOURCES: readonly MangaSource[] = [
   asuraScansSource,

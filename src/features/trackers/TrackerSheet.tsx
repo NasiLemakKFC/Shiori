@@ -269,7 +269,7 @@ export function TrackerSheet({
       const label = TRACKER_META[track.trackerId].name;
       Alert.alert(
         `Unlink ${label}?`,
-        `Mihon will stop updating "${track.title}" on ${label}. Your remote list entry will not be deleted.`,
+        `Shiori will stop updating "${track.title}" on ${label}. Your remote list entry will not be deleted.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {

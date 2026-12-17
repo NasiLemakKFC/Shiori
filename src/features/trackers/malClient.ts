@@ -11,7 +11,7 @@ import {
   type StoredTrackerAuth,
 } from './tokenStore';
 
-export const MAL_REDIRECT_URI = 'http://localhost/mihon-mal-callback';
+export const MAL_REDIRECT_URI = 'http://localhost/shiori-mal-callback';
 export const MAL_API_BASE = 'https://api.myanimelist.net/v2';
 const MAL_OAUTH_AUTHORIZE_URL = 'https://myanimelist.net/v1/oauth2/authorize';
 const MAL_OAUTH_TOKEN_URL = 'https://myanimelist.net/v1/oauth2/token';

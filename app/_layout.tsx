@@ -28,7 +28,7 @@ function PrivacyShieldOverlay() {
         <View style={styles.privacyIconCircle}>
           <Ionicons name="lock-closed" size={32} color={colors.vault} />
         </View>
-        <Text style={styles.privacyTitle}>Mihon</Text>
+        <Text style={styles.privacyTitle}>Shiori</Text>
         <Text style={styles.privacySubtitle}>Protected</Text>
       </View>
     </View>
