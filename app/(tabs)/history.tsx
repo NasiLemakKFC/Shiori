@@ -9,6 +9,8 @@ import React, {
 import {
   ActivityIndicator,
   Alert,
+  AppState,
+  type AppStateStatus,
   RefreshControl,
   SectionList,
   StyleSheet,
@@ -171,8 +173,19 @@ export default function HistoryScreen() {
     }, [viewingPrivate, loadHistory]),
   );
 
+  // Re-hydrate from SQLite whenever the app returns to the foreground
   useEffect(() => {
-    void loadHistory(viewingPrivate);
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextState: AppStateStatus) => {
+        if (nextState === 'active') {
+          void loadHistory(viewingPrivate);
+        }
+      },
+    );
+    return () => {
+      subscription.remove();
+    };
   }, [viewingPrivate, loadHistory]);
 
   const filteredEntries = useMemo(() => {

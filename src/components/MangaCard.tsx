@@ -17,6 +17,8 @@ const SOURCE_MONOGRAM_MAP: Record<string, string> = {
   omegascans: 'OS',
   mgeko: 'MG',
   mangadistrict: 'MD',
+  mangakakalot: 'MK',
+  mangaforfree: 'MF',
 };
 
 function getSourceMonogram(sourceId: string, sourceName?: string): string {

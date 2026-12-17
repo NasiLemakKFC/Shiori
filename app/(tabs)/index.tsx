@@ -908,7 +908,7 @@ export default function LibraryScreen() {
                     ? 'No titles match your active library filters.'
                     : isUnlocked
                       ? 'Long-press any manga in your library or toggle Private Vault on a manga page to hide it securely here.'
-                      : 'Discover manga from Asura Scans, Omega Scans, Mgeko, and Manga District in Browse.'
+                      : 'Discover manga from Asura Scans, Omega Scans, Mgeko, Manga District, MangaKakalot, and MangaForFree in Browse.'
               }
               actionLabel={
                 searchQuery.trim().length > 0 || hasDisplayFilters

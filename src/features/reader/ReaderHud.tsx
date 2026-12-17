@@ -56,6 +56,8 @@ export interface ReaderHudProps {
 
 const THUMB_SIZE = 18;
 const TRACK_HEIGHT = 4;
+const HEADER_BUTTON_HIT_SLOP = { top: 12, bottom: 12, left: 10, right: 10 } as const;
+const MODE_PILL_HIT_SLOP = { top: 10, bottom: 10, left: 6, right: 6 } as const;
 
 export const ReaderHud: React.FC<ReaderHudProps> = ({
   visible,
@@ -216,7 +218,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
     opacity: hudProgress.value,
     transform: [
       {
-        translateY: interpolate(hudProgress.value, [0, 1], [-110, 0]),
+        translateY: interpolate(hudProgress.value, [0, 1], [-180, 0]),
       },
     ],
   }));
@@ -297,14 +299,15 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
       >
         <BlurView intensity={70} tint="dark" style={styles.blurFill}>
           <View
+            onStartShouldSetResponder={() => true}
             style={[
               styles.topBarInner,
-              { paddingTop: insets.top + spacing.xs },
+              { paddingTop: insets.top + spacing.lg },
             ]}
           >
             <AnimatedPressable
               onPress={onBack}
-              hitSlop={layout.hitSlop}
+              hitSlop={HEADER_BUTTON_HIT_SLOP}
               pressScale={0.92}
               haptic="light"
               style={styles.iconButton}
@@ -313,7 +316,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
             >
               <Ionicons
                 name="chevron-back"
-                size={24}
+                size={26}
                 color={colors.textPrimary}
               />
             </AnimatedPressable>
@@ -329,6 +332,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
 
             <AnimatedPressable
               onPress={onToggleReadingMode}
+              hitSlop={MODE_PILL_HIT_SLOP}
               pressScale={0.92}
               haptic="light"
               style={styles.modePill}
@@ -339,7 +343,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
                 name={
                   readingMode === 'webtoon' ? 'swap-vertical' : 'book-outline'
                 }
-                size={13}
+                size={14}
                 color={colors.accent}
               />
               <Text style={styles.modePillText}>
@@ -349,7 +353,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
 
             <AnimatedPressable
               onPress={onOpenSettings}
-              hitSlop={layout.hitSlop}
+              hitSlop={HEADER_BUTTON_HIT_SLOP}
               pressScale={0.92}
               haptic="light"
               style={styles.iconButton}
@@ -358,7 +362,7 @@ export const ReaderHud: React.FC<ReaderHudProps> = ({
             >
               <Ionicons
                 name="settings-outline"
-                size={21}
+                size={23}
                 color={colors.textPrimary}
               />
             </AnimatedPressable>
@@ -568,14 +572,17 @@ const styles = StyleSheet.create({
   topBarInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.sm,
-    paddingBottom: spacing.sm + 2,
-    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md + 2,
+    gap: spacing.sm,
   },
   iconButton: {
-    width: 38,
-    height: 38,
+    width: 46,
+    height: 46,
     borderRadius: radii.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.07)',
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -584,30 +591,31 @@ const styles = StyleSheet.create({
     marginRight: spacing.xs,
   },
   mangaTitle: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '600',
     letterSpacing: -0.2,
     color: colors.textPrimary,
   },
   chapterTitle: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '400',
     color: colors.textSecondary,
-    marginTop: 1,
+    marginTop: 2,
   },
   modePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 38,
     gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: radii.pill,
     backgroundColor: colors.accentMuted,
     borderWidth: layout.hairline,
     borderColor: 'rgba(91, 141, 239, 0.4)',
   },
   modePillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: colors.accent,
     letterSpacing: 0.1,

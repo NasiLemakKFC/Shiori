@@ -56,6 +56,16 @@ const SOURCE_BADGE_META: Record<
     tint: '#F59E0B',
     bg: 'rgba(245, 158, 11, 0.16)',
   },
+  mangakakalot: {
+    monogram: 'MK',
+    tint: '#EF4444',
+    bg: 'rgba(239, 68, 68, 0.16)',
+  },
+  mangaforfree: {
+    monogram: 'MF',
+    tint: '#14B8A6',
+    bg: 'rgba(20, 184, 166, 0.16)',
+  },
 };
 
 function getSourceVisual(source: { id: string; name: string }) {
@@ -276,7 +286,7 @@ export default function BrowseScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Global search across all 4 sources..."
+            placeholder={`Global search across all ${allSources.length} sources...`}
             placeholderTextColor={colors.textTertiary}
             style={styles.searchInput}
             returnKeyType="search"
@@ -329,7 +339,7 @@ export default function BrowseScreen() {
                 <View style={styles.searchingState}>
                   <ActivityIndicator size="large" color={accent} />
                   <Text style={styles.searchingText}>
-                    Searching Asura Scans, Omega Scans, Mgeko & Manga District...
+                    Searching Asura Scans, Omega Scans, Mgeko, Manga District, MangaKakalot & MangaForFree...
                   </Text>
                 </View>
               ) : searchResults.length === 0 ? (
@@ -338,7 +348,7 @@ export default function BrowseScreen() {
                   icon="search-outline"
                   accentColor={accent}
                   title="Search all sources"
-                  subtitle="Type at least 2 characters or press Search to query all 4 sources in parallel."
+                  subtitle={`Type at least 2 characters or press Search to query all ${allSources.length} sources in parallel.`}
                 />
               ) : (
                 searchResults.map((result) => {

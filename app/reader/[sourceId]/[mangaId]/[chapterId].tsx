@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  type AppStateStatus,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
@@ -50,7 +57,8 @@ const DIM_LEVEL_SETTING_KEY = 'reader.dimLevel';
 const TINT_PRESET_SETTING_KEY = 'reader.tintPreset';
 const AUTO_SCROLL_SPEED_SETTING_KEY = 'reader.autoScrollSpeed';
 const CROP_BORDERS_SETTING_KEY = 'reader.cropBorders';
-const PROGRESS_DEBOUNCE_MS = 400;
+const PROGRESS_DEBOUNCE_MS = 250;
+const PROGRESS_MAX_WAIT_MS = 1000;
 const PRELOAD_RETRY_COOLDOWN_MS = 15_000;
 
 function resolveChapterSummary(
@@ -173,6 +181,10 @@ export default function ReaderScreen() {
 
   useEffect(() => {
     syncedChaptersRef.current.clear();
+    latestProgressRef.current = null;
+    pendingProgressRef.current = null;
+    lastPersistedMetaKeyRef.current = '';
+    lastFlushAtRef.current = 0;
   }, [sourceId, mangaId]);
 
   const triggerChapterTrackerSync = useCallback(
@@ -199,6 +211,9 @@ export default function ReaderScreen() {
 
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingProgressRef = useRef<PendingProgress | null>(null);
+  const latestProgressRef = useRef<PendingProgress | null>(null);
+  const lastFlushAtRef = useRef<number>(0);
+  const lastPersistedMetaKeyRef = useRef<string>('');
 
   // Hydrate persisted reader extras
   useEffect(() => {
@@ -304,61 +319,197 @@ export default function ReaderScreen() {
     };
   }, [playableChaptersAsc, activeChapterId]);
 
-  // Flush debounced reading progress & isolated history record
-  const flushProgress = useCallback(async (forceMarkRead = false) => {
-    if (progressTimerRef.current) {
-      clearTimeout(progressTimerRef.current);
-      progressTimerRef.current = null;
-    }
+  // Synchronously flush reading progress & history directly to SQLite + checkpoint WAL.
+  // Used on iOS AppState 'inactive'/'background', back navigation, unmount, and vault lock
+  // so force-quitting the app from the App Switcher never loses reading history.
+  const flushProgressSync = useCallback(
+    (forceMarkRead = false) => {
+      if (progressTimerRef.current) {
+        clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
 
-    const pending = pendingProgressRef.current;
-    if (!pending || !sourceId || !mangaId) {
-      return;
-    }
-    pendingProgressRef.current = null;
+      const target = pendingProgressRef.current ?? latestProgressRef.current;
+      if (!target || !sourceId || !mangaId) {
+        return;
+      }
 
-    const { chapter, pageIndex, totalPages } = pending;
-    const isRead =
-      forceMarkRead || (totalPages > 0 && pageIndex >= totalPages - 1);
-    const currentManga = mangaRef.current;
+      const hadPending = pendingProgressRef.current !== null;
+      pendingProgressRef.current = null;
 
-    try {
-      await markChapterProgress(
-        sourceId,
-        mangaId,
-        chapter.id,
-        pageIndex,
-        totalPages,
-        isRead
+      const resolvedChapter = resolveChapterSummary(
+        target.chapter.id,
+        chaptersRef.current
+      );
+      const chapter =
+        resolvedChapter.title !== 'Chapter' ||
+        resolvedChapter.chapterNumber !== 0
+          ? resolvedChapter
+          : target.chapter;
+      const { pageIndex, totalPages } = target;
+      const isRead =
+        forceMarkRead || (totalPages > 0 && pageIndex >= totalPages - 1);
+      const currentManga = mangaRef.current;
+      const mangaTitle = currentManga?.title || mangaId;
+      const mangaCoverUrl = currentManga?.coverUrl || '';
+      const isPrivate = currentManga?.isPrivate ?? false;
+
+      const metaKey = `${chapter.id}|${chapter.title}|${chapter.chapterNumber}|${pageIndex}|${totalPages}|${mangaTitle}|${mangaCoverUrl}|${isPrivate ? 1 : 0}|${isRead ? 1 : 0}`;
+      if (
+        !hadPending &&
+        !forceMarkRead &&
+        metaKey === lastPersistedMetaKeyRef.current
+      ) {
+        return;
+      }
+
+      const saved = useHistoryStore.getState().recordProgressSync(
+        {
+          mangaId,
+          sourceId,
+          mangaTitle,
+          mangaCoverUrl,
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+          chapterNumber: chapter.chapterNumber,
+          pageIndex,
+          totalPages,
+          isPrivate,
+        },
+        { markRead: isRead }
       );
 
-      await useHistoryStore.getState().recordProgress({
-        mangaId,
-        sourceId,
-        mangaTitle: currentManga?.title || mangaId,
-        mangaCoverUrl: currentManga?.coverUrl || '',
-        chapterId: chapter.id,
-        chapterTitle: chapter.title,
-        chapterNumber: chapter.chapterNumber,
-        pageIndex,
-        totalPages,
-        isPrivate: currentManga?.isPrivate ?? false,
-      });
+      if (saved) {
+        lastFlushAtRef.current = Date.now();
+        lastPersistedMetaKeyRef.current = metaKey;
+      }
 
       if (isRead) {
         triggerChapterTrackerSync(chapter);
       }
-    } catch {
-      // Never interrupt reading if background persistence fails transiently
-    }
-  }, [sourceId, mangaId, triggerChapterTrackerSync]);
+    },
+    [sourceId, mangaId, triggerChapterTrackerSync]
+  );
 
-  // Flush any buffered reading progress when leaving the reader screen
+  // Flush debounced reading progress & isolated history record
+  const flushProgress = useCallback(
+    async (forceMarkRead = false) => {
+      if (progressTimerRef.current) {
+        clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+
+      const pending = pendingProgressRef.current;
+      if (!pending || !sourceId || !mangaId) {
+        return;
+      }
+      pendingProgressRef.current = null;
+
+      const resolvedChapter = resolveChapterSummary(
+        pending.chapter.id,
+        chaptersRef.current
+      );
+      const chapter =
+        resolvedChapter.title !== 'Chapter' ||
+        resolvedChapter.chapterNumber !== 0
+          ? resolvedChapter
+          : pending.chapter;
+      const { pageIndex, totalPages } = pending;
+      const isRead =
+        forceMarkRead || (totalPages > 0 && pageIndex >= totalPages - 1);
+      const currentManga = mangaRef.current;
+      const mangaTitle = currentManga?.title || mangaId;
+      const mangaCoverUrl = currentManga?.coverUrl || '';
+      const isPrivate = currentManga?.isPrivate ?? false;
+
+      // Persist reading_history independently so a chapter-table error never blocks history
+      try {
+        const saved = await useHistoryStore.getState().recordProgress({
+          mangaId,
+          sourceId,
+          mangaTitle,
+          mangaCoverUrl,
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+          chapterNumber: chapter.chapterNumber,
+          pageIndex,
+          totalPages,
+          isPrivate,
+        });
+        if (saved) {
+          lastFlushAtRef.current = Date.now();
+          lastPersistedMetaKeyRef.current = `${chapter.id}|${chapter.title}|${chapter.chapterNumber}|${pageIndex}|${totalPages}|${mangaTitle}|${mangaCoverUrl}|${isPrivate ? 1 : 0}|${isRead ? 1 : 0}`;
+        }
+      } catch {
+        // Never interrupt reading if background persistence fails transiently
+      }
+
+      try {
+        await markChapterProgress(
+          sourceId,
+          mangaId,
+          chapter.id,
+          pageIndex,
+          totalPages,
+          isRead
+        );
+      } catch {
+        // Non-fatal
+      }
+
+      if (isRead) {
+        triggerChapterTrackerSync(chapter);
+      }
+    },
+    [sourceId, mangaId, triggerChapterTrackerSync]
+  );
+
+  // Flush synchronously whenever the app moves to inactive/background (iOS App Switcher / force-quit)
+  useEffect(() => {
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextState: AppStateStatus) => {
+        if (nextState === 'inactive' || nextState === 'background') {
+          flushProgressSync(false);
+        }
+      }
+    );
+    return () => {
+      subscription.remove();
+    };
+  }, [flushProgressSync]);
+
+  // Flush any buffered reading progress synchronously when leaving the reader screen
   useEffect(() => {
     return () => {
-      void flushProgress(false);
+      flushProgressSync(false);
     };
-  }, [flushProgress]);
+  }, [flushProgressSync]);
+
+  // Re-persist history with full metadata once manga/chapters hydrate from SQLite/source
+  useEffect(() => {
+    const latest = latestProgressRef.current;
+    if (!latest || !sourceId || !mangaId) {
+      return;
+    }
+    const resolvedChapter = resolveChapterSummary(latest.chapter.id, chapters);
+    const chapter =
+      resolvedChapter.title !== 'Chapter' || resolvedChapter.chapterNumber !== 0
+        ? resolvedChapter
+        : latest.chapter;
+    const mangaTitle = manga?.title || mangaId;
+    const mangaCoverUrl = manga?.coverUrl || '';
+    const isPrivate = manga?.isPrivate ?? false;
+    const isRead =
+      latest.totalPages > 0 && latest.pageIndex >= latest.totalPages - 1;
+    const metaKey = `${chapter.id}|${chapter.title}|${chapter.chapterNumber}|${latest.pageIndex}|${latest.totalPages}|${mangaTitle}|${mangaCoverUrl}|${isPrivate ? 1 : 0}|${isRead ? 1 : 0}`;
+
+    if (metaKey !== lastPersistedMetaKeyRef.current) {
+      latestProgressRef.current = { ...latest, chapter };
+      pendingProgressRef.current = { ...latest, chapter };
+      void flushProgress(false);
+    }
+  }, [manga, chapters, sourceId, mangaId, flushProgress]);
 
   // Load manga metadata & chapter list (SQLite first, fallback to live source if missing)
   useEffect(() => {
@@ -512,12 +663,25 @@ export default function ReaderScreen() {
               ]
             : []
         );
-        setSeedPageIndex(
+        const clampedInitialPage =
           resolved.pages.length > 0
             ? Math.max(0, Math.min(resolved.pages.length - 1, initialPage))
-            : 0
-        );
+            : 0;
+        setSeedPageIndex(clampedInitialPage);
         setErrorMessage(null);
+
+        // Immediately record reading history upon opening a chapter so force-quitting
+        // even before scrolling still preserves the entry in SQLite
+        if (resolved.pages.length > 0) {
+          const initialSnapshot: PendingProgress = {
+            chapter: summary,
+            pageIndex: clampedInitialPage,
+            totalPages: resolved.pages.length,
+          };
+          latestProgressRef.current = initialSnapshot;
+          pendingProgressRef.current = initialSnapshot;
+          void flushProgress(false);
+        }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
 
@@ -543,7 +707,7 @@ export default function ReaderScreen() {
         }
       }
     },
-    [source, resolveChapterPages]
+    [source, resolveChapterPages, flushProgress]
   );
 
   // Initial chapter page load
@@ -610,11 +774,13 @@ export default function ReaderScreen() {
 
         // Immediately queue page 0 progress for the newly entered chapter
         if (resolved.pages.length > 0) {
-          pendingProgressRef.current = {
+          const nextSnapshot: PendingProgress = {
             chapter: target,
             pageIndex: 0,
             totalPages: resolved.pages.length,
           };
+          latestProgressRef.current = nextSnapshot;
+          pendingProgressRef.current = nextSnapshot;
           void flushProgress(false);
         }
       } catch (err) {
@@ -830,38 +996,17 @@ export default function ReaderScreen() {
       }
 
       // 3. Record progress for newly entered chapter immediately (preserving Private Vault isolation)
-      const currentManga = mangaRef.current;
       const clampedTotal = Math.max(0, totalPages);
-      const isRead = clampedTotal > 0 && pageIndex >= clampedTotal - 1;
-
-      void (async () => {
-        try {
-          await markChapterProgress(
-            sourceId,
-            mangaId,
-            nextActiveChapter.id,
-            pageIndex,
-            clampedTotal,
-            isRead
-          );
-          await useHistoryStore.getState().recordProgress({
-            mangaId,
-            sourceId,
-            mangaTitle: currentManga?.title || mangaId,
-            mangaCoverUrl: currentManga?.coverUrl || '',
-            chapterId: nextActiveChapter.id,
-            chapterTitle: nextActiveChapter.title,
-            chapterNumber: nextActiveChapter.chapterNumber,
-            pageIndex,
-            totalPages: clampedTotal,
-            isPrivate: currentManga?.isPrivate ?? false,
-          });
-        } catch {
-          // Never interrupt continuous scrolling on transient DB errors
-        }
-      })();
+      const nextSnapshot: PendingProgress = {
+        chapter: nextActiveChapter,
+        pageIndex,
+        totalPages: clampedTotal,
+      };
+      latestProgressRef.current = nextSnapshot;
+      pendingProgressRef.current = nextSnapshot;
+      void flushProgress(false);
     },
-    [sourceId, mangaId, triggerChapterTrackerSync]
+    [sourceId, mangaId, triggerChapterTrackerSync, flushProgress]
   );
 
   const handleSelectChapter = useCallback(
@@ -897,11 +1042,20 @@ export default function ReaderScreen() {
     (pageIndex: number, totalPages: number) => {
       if (totalPages <= 0) return;
 
-      pendingProgressRef.current = {
+      const snapshot: PendingProgress = {
         chapter: activeChapterRef.current,
         pageIndex,
         totalPages,
       };
+      latestProgressRef.current = snapshot;
+      pendingProgressRef.current = snapshot;
+
+      const elapsed = Date.now() - lastFlushAtRef.current;
+      if (elapsed >= PROGRESS_MAX_WAIT_MS) {
+        // Leading/max-wait flush so continuous scrolling persists regularly without timer starvation
+        void flushProgress(false);
+        return;
+      }
 
       if (progressTimerRef.current) {
         clearTimeout(progressTimerRef.current);
@@ -991,18 +1145,18 @@ export default function ReaderScreen() {
   );
 
   const handleBack = useCallback(() => {
-    void flushProgress(false);
+    flushProgressSync(false);
     router.back();
-  }, [flushProgress]);
+  }, [flushProgressSync]);
 
   const isPrivateLocked = Boolean(manga?.isPrivate) && !isVaultUnlocked;
 
-  // Flush any buffered reading progress immediately if the Private Vault locks mid-read
+  // Flush any buffered reading progress synchronously if the Private Vault locks mid-read
   useEffect(() => {
     if (isPrivateLocked) {
-      void flushProgress(false);
+      flushProgressSync(false);
     }
-  }, [isPrivateLocked, flushProgress]);
+  }, [isPrivateLocked, flushProgressSync]);
 
   const effectiveReadingMode: ReadingMode =
     manga?.readingMode ?? readerSettings.defaultReadingMode;

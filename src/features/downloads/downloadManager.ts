@@ -234,22 +234,172 @@ export async function deleteChapterFiles(localDir: string): Promise<void> {
 }
 
 /**
- * Formats byte totals into human-readable storage strings (e.g. `14.2 MB`, `820 KB`).
+ * Reads a file's size in bytes using Expo SDK 58 `File.size`, falling back to
+ * `file.info().size` if needed. Returns `0` when missing or unreadable.
+ */
+function getFileSizeBytes(file: File): number {
+  try {
+    if (typeof file.size === 'number' && Number.isFinite(file.size) && file.size > 0) {
+      return Math.round(file.size);
+    }
+    const info = file.info();
+    if (
+      info.exists &&
+      typeof info.size === 'number' &&
+      Number.isFinite(info.size) &&
+      info.size > 0
+    ) {
+      return Math.round(info.size);
+    }
+  } catch {
+    // Ignore stat errors on missing or inaccessible files
+  }
+  return 0;
+}
+
+/**
+ * Recursively sums file sizes inside a `Directory` using Expo SDK 58 `Directory.list()`.
+ */
+function calculateDirectoryBytes(dir: Directory): number {
+  try {
+    if (!dir.exists) {
+      return 0;
+    }
+    let total = 0;
+    const entries = dir.list();
+    for (const entry of entries) {
+      if (entry instanceof Directory) {
+        total += calculateDirectoryBytes(entry);
+      } else {
+        total += getFileSizeBytes(entry);
+      }
+    }
+    if (total > 0) {
+      return total;
+    }
+    if (typeof dir.size === 'number' && Number.isFinite(dir.size) && dir.size > 0) {
+      return Math.round(dir.size);
+    }
+  } catch {
+    // Ignore filesystem enumeration errors
+  }
+  return 0;
+}
+
+/**
+ * Computes the actual on-disk storage size (in bytes) of a downloaded chapter by
+ * inspecting its chapter directory and page files via `expo-file-system`.
+ */
+export function calculateChapterStorageBytes(
+  record: Pick<DownloadedChapterRecord, 'id' | 'localDir' | 'pageFiles'>,
+): number {
+  const candidateDirs: Directory[] = [getChapterDownloadDirectory(record.id)];
+  if (record.localDir) {
+    if (record.localDir.startsWith('file://')) {
+      const folderName = extractBasename(record.localDir);
+      if (folderName && folderName !== sanitizeDownloadKey(record.id)) {
+        candidateDirs.push(
+          new Directory(Paths.document, DOWNLOADS_ROOT_DIR_NAME, folderName),
+        );
+      }
+      candidateDirs.push(new Directory(record.localDir));
+    } else if (record.localDir !== sanitizeDownloadKey(record.id)) {
+      candidateDirs.push(
+        new Directory(Paths.document, DOWNLOADS_ROOT_DIR_NAME, record.localDir),
+      );
+    }
+  }
+
+  for (const dir of candidateDirs) {
+    const dirBytes = calculateDirectoryBytes(dir);
+    if (dirBytes > 0) {
+      return dirBytes;
+    }
+  }
+
+  if (record.pageFiles.length > 0) {
+    let pageSum = 0;
+    for (const entry of record.pageFiles) {
+      pageSum += getFileSizeBytes(new File(resolvePageUri(record.id, entry)));
+    }
+    if (pageSum > 0) {
+      return pageSum;
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Reconciles SQLite `totalBytes` with actual on-disk file sizes for downloaded
+ * chapters (e.g. previously downloaded chapters with `0` bytes recorded, or on
+ * explicit user refresh). Returns any records whose stored byte size changed.
+ */
+export async function reconcileDownloadStorageSizes(
+  records: DownloadedChapterRecord[],
+  options?: { force?: boolean },
+): Promise<DownloadedChapterRecord[]> {
+  const force = options?.force === true;
+  const updatedRecords: DownloadedChapterRecord[] = [];
+
+  for (const record of records) {
+    if (record.status !== 'completed') {
+      continue;
+    }
+    if (!force && record.totalBytes > 0) {
+      continue;
+    }
+
+    const measuredBytes = calculateChapterStorageBytes(record);
+    if (measuredBytes > 0 && measuredBytes !== record.totalBytes) {
+      const updated = await updateDownloadProgress(record.id, {
+        totalBytes: measuredBytes,
+      });
+      if (updated) {
+        updatedRecords.push(updated);
+        emit({ type: 'record_updated', record: updated });
+      }
+    }
+  }
+
+  return updatedRecords;
+}
+
+/**
+ * Returns the device's available internal storage space in bytes, or `null`
+ * if unavailable on the current platform.
+ */
+export function getDeviceAvailableStorageBytes(): number | null {
+  try {
+    const available = Paths.availableDiskSpace;
+    if (typeof available === 'number' && Number.isFinite(available) && available >= 0) {
+      return available;
+    }
+  } catch {
+    // Ignore platform errors
+  }
+  return null;
+}
+
+/**
+ * Formats byte totals into human-readable storage strings (e.g. `14.2 MB`, `820 KB`, `1.45 GB`).
  */
 export function formatDownloadBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return '0 B';
   }
-  const units = ['B', 'KB', 'MB', 'GB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let unitIndex = 0;
   while (value >= 1024 && unitIndex < units.length - 1) {
     value /= 1024;
     unitIndex += 1;
   }
-  return unitIndex === 0
-    ? `${Math.round(value)} ${units[unitIndex]}`
-    : `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unitIndex]}`;
+  if (unitIndex === 0) {
+    return `${Math.round(value)} ${units[unitIndex]}`;
+  }
+  const decimals = unitIndex >= 3 && value < 10 ? 2 : value >= 100 ? 0 : 1;
+  return `${value.toFixed(decimals)} ${units[unitIndex]}`;
 }
 
 /**
@@ -536,8 +686,11 @@ async function downloadSinglePageWithRetry(
 ): Promise<{ uri: string; size: number }> {
   // Reuse already-downloaded non-empty page if resuming a paused chapter
   try {
-    if (targetFile.exists && targetFile.size > 0) {
-      return { uri: targetFile.uri, size: targetFile.size };
+    if (targetFile.exists) {
+      const existingSize = getFileSizeBytes(targetFile);
+      if (existingSize > 0) {
+        return { uri: targetFile.uri, size: existingSize };
+      }
     }
   } catch {
     // Ignore stat errors and download fresh
@@ -557,10 +710,7 @@ async function downloadSinglePageWithRetry(
         idempotent: true,
         signal,
       });
-      const size =
-        typeof downloaded.size === 'number' && downloaded.size > 0
-          ? downloaded.size
-          : 0;
+      const size = getFileSizeBytes(downloaded) || getFileSizeBytes(targetFile);
       return { uri: downloaded.uri, size };
     } catch (error) {
       lastError = error;
@@ -722,6 +872,14 @@ async function executeChapterDownload(id: string): Promise<void> {
       const err = new Error('Download aborted');
       err.name = 'AbortError';
       throw err;
+    }
+
+    if (totalBytes <= 0) {
+      totalBytes = calculateChapterStorageBytes({
+        id,
+        localDir: relativeDir,
+        pageFiles: pageFileNames,
+      });
     }
 
     const completed = await updateDownloadProgress(id, {

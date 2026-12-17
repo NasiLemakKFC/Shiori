@@ -20,7 +20,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { Image } from 'expo-image';
+import { Image, type ImageLoadEventData } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -41,6 +41,12 @@ import { scheduleOnRN } from 'react-native-worklets';
 import type { PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 import type { CropBorderMode } from './WebtoonReader';
+import {
+  clearReaderImageMemoryCache,
+  isDefinitelyStaticImageUrl,
+  isLikelyAnimatedImageUrl,
+  markAnimatedImageUrl,
+} from './readerMemory';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
@@ -91,6 +97,8 @@ export interface MangaRtlReaderProps {
   cropBorders?: CropBorderMode;
   /** True while the next chapter is actively being fetched */
   isLoadingNextChapter?: boolean;
+  /** False when app is inactive/backgrounded — pauses animated GIF/WebP panels */
+  isAppActive?: boolean;
   onPageChange?: (pageIndex: number) => void;
   onToggleHud?: () => void;
   onRequestNextChapter?: () => void;
@@ -107,6 +115,7 @@ interface ZoomableMangaPageProps {
   width: number;
   height: number;
   isActive: boolean;
+  isAppActive: boolean;
   resetToken: number;
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
@@ -124,6 +133,7 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     width,
     height,
     isActive,
+    isAppActive,
     resetToken,
     sharedHeaders,
     backgroundColor,
@@ -137,6 +147,14 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     const [isLoaded, setIsLoaded] = useState(false);
     const [hasError, setHasError] = useState(false);
     const [retryToken, setRetryToken] = useState(0);
+    const [isAnimated, setIsAnimated] = useState<boolean>(() =>
+      isLikelyAnimatedImageUrl(page.imageUrl)
+    );
+    const wasAnimatedMountedRef = useRef(false);
+
+    // Mount animated GIF/WebP pages ONLY while active & foregrounded; unmount offscreen
+    // so iOS releases 100% of SDAnimatedImage frame buffers from RAM.
+    const shouldMountImage = !isAnimated || (isActive && isAppActive);
 
     const scale = useSharedValue(MIN_ZOOM);
     const savedScale = useSharedValue(MIN_ZOOM);
@@ -191,7 +209,47 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     useEffect(() => {
       setIsLoaded(false);
       setHasError(false);
+      setIsAnimated(isLikelyAnimatedImageUrl(page.imageUrl));
     }, [page.imageUrl]);
+
+    // When an animated page unmounts offscreen or on background, reset load state
+    // and flush SDWebImage's memory cache (throttled) to reclaim frame buffers.
+    useEffect(() => {
+      if (isAnimated && shouldMountImage) {
+        wasAnimatedMountedRef.current = true;
+      } else if (wasAnimatedMountedRef.current) {
+        wasAnimatedMountedRef.current = false;
+        setIsLoaded(false);
+        clearReaderImageMemoryCache();
+      }
+    }, [isAnimated, shouldMountImage]);
+
+    useEffect(() => {
+      return () => {
+        if (wasAnimatedMountedRef.current) {
+          wasAnimatedMountedRef.current = false;
+          clearReaderImageMemoryCache();
+        }
+      };
+    }, [page.imageUrl]);
+
+    const handleLoad = useCallback(
+      (event: ImageLoadEventData) => {
+        setIsLoaded(true);
+        setHasError(false);
+        const { isAnimated: sourceAnimated, mediaType } = event.source;
+        const detectedAnimated =
+          Boolean(sourceAnimated) ||
+          mediaType === 'image/gif' ||
+          mediaType === 'image/apng' ||
+          isLikelyAnimatedImageUrl(page.imageUrl);
+        if (detectedAnimated) {
+          markAnimatedImageUrl(page.imageUrl);
+          setIsAnimated(true);
+        }
+      },
+      [page.imageUrl]
+    );
 
     const effectiveHeaders = useMemo(
       () => mergeHeaders(sharedHeaders, page.headers),
@@ -411,30 +469,36 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
             ) : (
               <>
                 <View style={styles.pageCropViewport}>
-                  <Image
-                    key={retryToken}
-                    source={imageSource}
-                    style={[
-                      styles.pageImage,
-                      cropScale !== 1
-                        ? { transform: [{ scale: cropScale }] }
-                        : null,
-                    ]}
-                    contentFit="contain"
-                    cachePolicy="memory-disk"
-                    recyclingKey={page.imageUrl}
-                    transition={0}
-                    onLoad={() => {
-                      setIsLoaded(true);
-                      setHasError(false);
-                    }}
-                    onError={() => {
-                      setIsLoaded(true);
-                      setHasError(true);
-                    }}
-                  />
+                  {shouldMountImage ? (
+                    <Image
+                      key={retryToken}
+                      source={imageSource}
+                      style={[
+                        styles.pageImage,
+                        cropScale !== 1
+                          ? { transform: [{ scale: cropScale }] }
+                          : null,
+                      ]}
+                      contentFit="contain"
+                      cachePolicy="disk"
+                      autoplay
+                      allowDownscaling
+                      useAppleWebpCodec
+                      enforceEarlyResizing={
+                        !isAnimated && isDefinitelyStaticImageUrl(page.imageUrl)
+                      }
+                      decodeFormat={isAnimated ? 'argb' : 'rgb'}
+                      recyclingKey={page.imageUrl}
+                      transition={0}
+                      onLoad={handleLoad}
+                      onError={() => {
+                        setIsLoaded(true);
+                        setHasError(true);
+                      }}
+                    />
+                  ) : null}
                 </View>
-                {!isLoaded ? (
+                {shouldMountImage && !isLoaded ? (
                   <View style={styles.loadingOverlay} pointerEvents="none">
                     <ActivityIndicator size="small" color={colors.textMuted} />
                     <Text style={styles.loadingPageNum}>{page.index + 1}</Text>
@@ -469,6 +533,7 @@ export const MangaRtlReader = forwardRef<
       backgroundColor = colors.readerBlack,
       cropBorders = 'seamless',
       isLoadingNextChapter = false,
+      isAppActive = true,
       onPageChange,
       onToggleHud,
       onRequestNextChapter,
@@ -791,6 +856,7 @@ export const MangaRtlReader = forwardRef<
             width={screenWidth}
             height={screenHeight}
             isActive={activePageIndex === item.page.index}
+            isAppActive={isAppActive}
             resetToken={zoomResetToken}
             sharedHeaders={headers}
             backgroundColor={backgroundColor}
@@ -816,6 +882,7 @@ export const MangaRtlReader = forwardRef<
         handleReturnToLastPage,
         handleToggleHud,
         activePageIndex,
+        isAppActive,
         zoomResetToken,
         headers,
         tapZonesEnabled,
@@ -836,12 +903,13 @@ export const MangaRtlReader = forwardRef<
           inverted
           scrollEnabled={!isPageZoomed}
           showsHorizontalScrollIndicator={false}
+          scrollsToTop={false}
           contentInsetAdjustmentBehavior="never"
           initialScrollIndex={clampedInitial}
           getItemLayout={getItemLayout}
-          windowSize={5}
-          initialNumToRender={3}
-          maxToRenderPerBatch={3}
+          windowSize={3}
+          initialNumToRender={2}
+          maxToRenderPerBatch={2}
           removeClippedSubviews={false}
           viewabilityConfig={viewabilityConfig}
           onViewableItemsChanged={onViewableItemsChanged}

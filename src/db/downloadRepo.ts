@@ -207,6 +207,23 @@ export async function getCompletedDownloadCountsByManga(
 }
 
 /**
+ * Returns total storage in bytes across all completed downloaded chapters
+ * strictly isolated by `isPrivate`.
+ */
+export async function getTotalDownloadStorageBytes(
+  isPrivate: boolean,
+): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ total: number | null }>(
+    `SELECT COALESCE(SUM(total_bytes), 0) AS total
+     FROM downloaded_chapters
+     WHERE is_private = ? AND status = 'completed'`,
+    [isPrivate ? 1 : 0],
+  );
+  return Math.max(0, row?.total ?? 0);
+}
+
+/**
  * Inserts or updates a chapter download record.
  *
  * PRIVACY INVARIANT:

@@ -1,9 +1,16 @@
 import type * as SQLite from 'expo-sqlite';
 import type { HistoryEntry } from '../types/manga';
-import { getDb, runInTransaction } from './client';
+import {
+  checkpointDbAsync,
+  checkpointDbSync,
+  getDb,
+  getDbSync,
+  runInTransaction,
+} from './client';
 import {
   extractChapterId,
   extractSourceMangaId,
+  makeChapterKey,
   makeMangaKey,
 } from './keys';
 
@@ -86,16 +93,36 @@ export async function recordHistory(
   // Key strictly by mangaKey (1 entry per manga) unless caller explicitly provides an ID
   const historyId = entry.id ?? mangaKey;
   const readAt = entry.readAt ?? Date.now();
+  const clampedPageIndex = Math.max(0, entry.pageIndex);
+  const clampedTotalPages = Math.max(0, entry.totalPages);
 
-  return runInTransaction(db, async (txn) => {
-    const mangaRow = await txn.getFirstAsync<{ id: string; is_private: number }>(
-      'SELECT id, is_private FROM manga WHERE id = ? LIMIT 1',
+  const saved = await runInTransaction(db, async (txn) => {
+    const mangaRow = await txn.getFirstAsync<{
+      id: string;
+      is_private: number;
+      title: string;
+      cover_url: string;
+    }>(
+      'SELECT id, is_private, title, cover_url FROM manga WHERE id = ? LIMIT 1',
       [mangaKey],
     );
 
     const effectiveIsPrivate =
       entry.isPrivate === true || mangaRow?.is_private === 1;
     const privateFlag = effectiveIsPrivate ? 1 : 0;
+
+    // Prefer persisted manga metadata if caller hasn't hydrated title/cover yet
+    const incomingTitle = entry.mangaTitle?.trim() ?? '';
+    const isFallbackTitle =
+      !incomingTitle ||
+      incomingTitle === sourceMangaId ||
+      incomingTitle === mangaKey;
+    const effectiveTitle =
+      isFallbackTitle && mangaRow?.title?.trim()
+        ? mangaRow.title
+        : incomingTitle || mangaRow?.title || sourceMangaId;
+    const effectiveCoverUrl =
+      entry.mangaCoverUrl || mangaRow?.cover_url || '';
 
     if (!mangaRow) {
       // Ensure parent manga row exists so FOREIGN KEY (manga_id) always succeeds
@@ -108,8 +135,8 @@ export async function recordHistory(
           mangaKey,
           entry.sourceId,
           sourceMangaId,
-          entry.mangaTitle,
-          entry.mangaCoverUrl ?? '',
+          effectiveTitle,
+          effectiveCoverUrl,
           privateFlag,
           readAt,
           readAt,
@@ -143,13 +170,13 @@ export async function recordHistory(
         historyId,
         mangaKey,
         entry.sourceId,
-        entry.mangaTitle,
-        entry.mangaCoverUrl ?? '',
+        effectiveTitle,
+        effectiveCoverUrl,
         rawChapterId,
         entry.chapterTitle,
         entry.chapterNumber,
-        Math.max(0, entry.pageIndex),
-        Math.max(0, entry.totalPages),
+        clampedPageIndex,
+        clampedTotalPages,
         readAt,
         privateFlag,
       ],
@@ -168,17 +195,200 @@ export async function recordHistory(
       id: historyId,
       mangaId: mangaKey,
       sourceId: entry.sourceId,
-      mangaTitle: entry.mangaTitle,
-      mangaCoverUrl: entry.mangaCoverUrl ?? '',
+      mangaTitle: effectiveTitle,
+      mangaCoverUrl: effectiveCoverUrl,
       chapterId: rawChapterId,
       chapterTitle: entry.chapterTitle,
       chapterNumber: entry.chapterNumber,
-      pageIndex: Math.max(0, entry.pageIndex),
-      totalPages: Math.max(0, entry.totalPages),
+      pageIndex: clampedPageIndex,
+      totalPages: clampedTotalPages,
       readAt,
       isPrivate: effectiveIsPrivate,
     };
   });
+
+  // Flush WAL frames to main DB file in the background so sudden SIGKILL never loses this row
+  void checkpointDbAsync();
+
+  return saved;
+}
+
+/**
+ * Synchronously records or updates reading history, manga last-read metadata,
+ * and chapter page progress inside a single synchronous SQLite transaction,
+ * followed by a synchronous WAL checkpoint.
+ *
+ * Designed for iOS `AppState` `'inactive'` / `'background'` transitions and
+ * screen exits where async promises may be cut off if the user force-quits the app.
+ *
+ * Returns the saved `HistoryEntry`, or `null` if the database is not yet open
+ * or a synchronous write cannot safely execute right now (callers should fall
+ * back to `recordHistory`).
+ */
+export function recordHistorySync(
+  entry: RecordHistoryInput,
+  options?: { markRead?: boolean },
+): HistoryEntry | null {
+  const db = getDbSync();
+  if (!db) {
+    return null;
+  }
+  if (
+    typeof db.withTransactionSync !== 'function' ||
+    typeof db.runSync !== 'function' ||
+    typeof db.getFirstSync !== 'function'
+  ) {
+    return null;
+  }
+  if (typeof db.isInTransactionSync === 'function' && db.isInTransactionSync()) {
+    return null;
+  }
+
+  const mangaKey = makeMangaKey(entry.sourceId, entry.mangaId);
+  const sourceMangaId = extractSourceMangaId(entry.sourceId, entry.mangaId);
+  const rawChapterId = extractChapterId(mangaKey, entry.chapterId);
+  const scopedChapterId = makeChapterKey(entry.sourceId, mangaKey, rawChapterId);
+  const historyId = entry.id ?? mangaKey;
+  const readAt = entry.readAt ?? Date.now();
+  const clampedPageIndex = Math.max(0, entry.pageIndex);
+  const clampedTotalPages = Math.max(0, entry.totalPages);
+  const isRead =
+    options?.markRead === true ||
+    (clampedTotalPages > 0 && clampedPageIndex >= clampedTotalPages - 1);
+
+  try {
+    let savedEntry: HistoryEntry | null = null;
+
+    db.withTransactionSync(() => {
+      const mangaRow = db.getFirstSync<{
+        id: string;
+        is_private: number;
+        title: string;
+        cover_url: string;
+      }>(
+        'SELECT id, is_private, title, cover_url FROM manga WHERE id = ? LIMIT 1',
+        [mangaKey],
+      );
+
+      const effectiveIsPrivate =
+        entry.isPrivate === true || mangaRow?.is_private === 1;
+      const privateFlag = effectiveIsPrivate ? 1 : 0;
+
+      const incomingTitle = entry.mangaTitle?.trim() ?? '';
+      const isFallbackTitle =
+        !incomingTitle ||
+        incomingTitle === sourceMangaId ||
+        incomingTitle === mangaKey;
+      const effectiveTitle =
+        isFallbackTitle && mangaRow?.title?.trim()
+          ? mangaRow.title
+          : incomingTitle || mangaRow?.title || sourceMangaId;
+      const effectiveCoverUrl =
+        entry.mangaCoverUrl || mangaRow?.cover_url || '';
+
+      if (!mangaRow) {
+        db.runSync(
+          `INSERT OR IGNORE INTO manga (
+            id, source_id, source_manga_id, url, title, cover_url,
+            in_library, is_private, date_added, last_updated_at
+          ) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?)`,
+          [
+            mangaKey,
+            entry.sourceId,
+            sourceMangaId,
+            effectiveTitle,
+            effectiveCoverUrl,
+            privateFlag,
+            readAt,
+            readAt,
+          ],
+        );
+      }
+
+      db.runSync(
+        'DELETE FROM reading_history WHERE manga_id = ? AND id != ?',
+        [mangaKey, historyId],
+      );
+
+      db.runSync(
+        `INSERT INTO reading_history (
+          id, manga_id, source_id, manga_title, manga_cover_url,
+          chapter_id, chapter_title, chapter_number,
+          page_index, total_pages, read_at, is_private
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          manga_title = excluded.manga_title,
+          manga_cover_url = excluded.manga_cover_url,
+          chapter_id = excluded.chapter_id,
+          chapter_title = excluded.chapter_title,
+          chapter_number = excluded.chapter_number,
+          page_index = excluded.page_index,
+          total_pages = excluded.total_pages,
+          read_at = excluded.read_at,
+          is_private = excluded.is_private`,
+        [
+          historyId,
+          mangaKey,
+          entry.sourceId,
+          effectiveTitle,
+          effectiveCoverUrl,
+          rawChapterId,
+          entry.chapterTitle,
+          entry.chapterNumber,
+          clampedPageIndex,
+          clampedTotalPages,
+          readAt,
+          privateFlag,
+        ],
+      );
+
+      db.runSync(
+        `UPDATE manga
+         SET last_read_chapter_id = ?,
+             last_read_chapter_number = ?,
+             last_read_at = ?
+         WHERE id = ?`,
+        [rawChapterId, entry.chapterNumber, readAt, mangaKey],
+      );
+
+      // Also persist chapter page progress synchronously so resume page survives force-quit
+      if (isRead) {
+        db.runSync(
+          `UPDATE chapters
+           SET last_page_read = ?, total_pages = ?, is_read = 1
+           WHERE id = ?`,
+          [clampedPageIndex, clampedTotalPages, scopedChapterId],
+        );
+      } else {
+        db.runSync(
+          `UPDATE chapters
+           SET last_page_read = ?, total_pages = ?
+           WHERE id = ?`,
+          [clampedPageIndex, clampedTotalPages, scopedChapterId],
+        );
+      }
+
+      savedEntry = {
+        id: historyId,
+        mangaId: mangaKey,
+        sourceId: entry.sourceId,
+        mangaTitle: effectiveTitle,
+        mangaCoverUrl: effectiveCoverUrl,
+        chapterId: rawChapterId,
+        chapterTitle: entry.chapterTitle,
+        chapterNumber: entry.chapterNumber,
+        pageIndex: clampedPageIndex,
+        totalPages: clampedTotalPages,
+        readAt,
+        isPrivate: effectiveIsPrivate,
+      };
+    });
+
+    checkpointDbSync();
+    return savedEntry;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -1,0 +1,370 @@
+{
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\downloads.tsx": {
+    "mtime": 1797504295.1151817,
+    "hash": "59a74bd7678ebc4760c869e8b460c991"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\_layout.tsx": {
+    "mtime": 1797347333.3086188,
+    "hash": "7d65f6e66bed75dee04bfd9d7656a5c6"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\browse.tsx": {
+    "mtime": 1797504253.5020819,
+    "hash": "1be0a6b895d9df4abbc9dfed27600cb9"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\history.tsx": {
+    "mtime": 1797504226.5002048,
+    "hash": "6b792d39c0e551e310575334dac930fe"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\index.tsx": {
+    "mtime": 1797504253.5727139,
+    "hash": "455e20e0850ca0bd274339393853aad2"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\more.tsx": {
+    "mtime": 1797347367.9363458,
+    "hash": "880839b2a74c6c100d8639d4596dbe7c"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\updates.tsx": {
+    "mtime": 1797322309.6766005,
+    "hash": "1cbe6844d7f793d96bb5c54c595db6f7"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\(tabs)\\_layout.tsx": {
+    "mtime": 1797322194.437866,
+    "hash": "e5849066f5015270c8a6f688784d0027"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\manga\\[sourceId]\\[mangaId].tsx": {
+    "mtime": 1797347327.5040076,
+    "hash": "d64e759ec744a6d9444d553236b8feb6"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\reader\\[sourceId]\\[mangaId]\\[chapterId].tsx": {
+    "mtime": 1797504291.739088,
+    "hash": "c675cafe8c7b6a0f13ba16db95140067"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\app\\source\\[sourceId].tsx": {
+    "mtime": 1797342764.2036316,
+    "hash": "e334e7a3455f271cd558c3ddb503ff89"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\AddToLibraryModal.tsx": {
+    "mtime": 1797323083.9677613,
+    "hash": "34dfd6d5bae8b6cf199b16b1f57712a3"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\CategoryModal.tsx": {
+    "mtime": 1797321951.1209166,
+    "hash": "ad19625451ebccd3003bad17df8b5055"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\EmptyState.tsx": {
+    "mtime": 1797321853.012846,
+    "hash": "b83810476567e5bfd48aef61791958c2"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\index.ts": {
+    "mtime": 1797342721.3433588,
+    "hash": "95e1080c65341c0ac07c61ca37db0893"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\LibraryDisplaySheet.tsx": {
+    "mtime": 1797347333.3618138,
+    "hash": "2774f9ffcf4766b3d4c16a4d42f00c6a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\MangaCard.tsx": {
+    "mtime": 1797504253.4279735,
+    "hash": "5613408f71c71ae6a4067eee3ea03a0a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\SourceFilterSheet.tsx": {
+    "mtime": 1797342679.2965307,
+    "hash": "bdae2556d0533296f1d99636eb9b2e7a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\AnimatedPanel.tsx": {
+    "mtime": 1797321737.8955302,
+    "hash": "7f3a2c9d6da5cdef274336f4664245c6"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\AnimatedPressable.tsx": {
+    "mtime": 1797321737.77399,
+    "hash": "4b32b6873047532c983a69e356fb592b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\AnimatedSegmentedControl.tsx": {
+    "mtime": 1797321737.8140652,
+    "hash": "6f97728d96b1fe3c921e7ebcd640243f"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\AnimatedSheet.tsx": {
+    "mtime": 1797321737.855014,
+    "hash": "76c2049e202548dad8f904c8f268e13b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\index.ts": {
+    "mtime": 1797321802.5582502,
+    "hash": "4f7688bb79d94622a95cafa7ad81649f"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\presets.ts": {
+    "mtime": 1797321737.732545,
+    "hash": "98f295ba7338ca4ad10a117dfe44e90e"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\components\\motion\\SpringCheckmark.tsx": {
+    "mtime": 1797321802.516083,
+    "hash": "219617ce446307f5c4674f602d96a8e1"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\categoryRepo.ts": {
+    "mtime": 1797315117.7481644,
+    "hash": "38820568fdedf195fd5a72b08e3638df"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\chapterRepo.ts": {
+    "mtime": 1797342261.0713272,
+    "hash": "20ea175b8298e27a3c27bc0b69d0e5d8"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\client.ts": {
+    "mtime": 1797504162.5231168,
+    "hash": "520c93c31753419124f762ace6b3c1d5"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\cookieRepo.ts": {
+    "mtime": 1797315141.032054,
+    "hash": "d11c56447b7618fc15b75c8171b53b82"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\downloadRepo.ts": {
+    "mtime": 1797504078.8260915,
+    "hash": "17c5d0af0455ebe629cdabbc0dc32730"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\historyRepo.ts": {
+    "mtime": 1797504199.0687432,
+    "hash": "1bc29621f4b07b3d667b25951e80d969"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\index.ts": {
+    "mtime": 1797346954.4716046,
+    "hash": "2713513927d8034cc92bc32e87e72e8d"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\keys.ts": {
+    "mtime": 1797315065.078642,
+    "hash": "d47b01685a98512a14a7e3b262abcc53"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\mangaRepo.ts": {
+    "mtime": 1797347196.4571419,
+    "hash": "b2cf8618b230ebfc8fea90775b06eda3"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\schema.ts": {
+    "mtime": 1797346881.788517,
+    "hash": "0c73cafe160dfc91eeb0ac33d4e4bd33"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\settingsRepo.ts": {
+    "mtime": 1797315141.0671554,
+    "hash": "24d0975ea4a31fdc125f8f5b6472fe16"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\db\\trackerRepo.ts": {
+    "mtime": 1797344851.3819063,
+    "hash": "d70c53d697382c8134307ae87f5f065a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\cloudflare\\CloudflareWebViewModal.tsx": {
+    "mtime": 1797315296.7244754,
+    "hash": "b7f667ed4e21d5c57ab4574f5d1bf0ae"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\cloudflare\\index.ts": {
+    "mtime": 1797315214.652677,
+    "hash": "651bd612f1b8596a90034aaf86896881"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\downloads\\downloadManager.ts": {
+    "mtime": 1797504098.3208892,
+    "hash": "be2e97a38ab9a1711f074803e098fad3"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\downloads\\index.ts": {
+    "mtime": 1797504103.7712116,
+    "hash": "dafafe1e4b5c801b6dbb0d1689bcead2"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\ChapterDrawerModal.tsx": {
+    "mtime": 1797342266.6807764,
+    "hash": "55fa329aec6194acd7e144947c408061"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\index.ts": {
+    "mtime": 1797346888.0275922,
+    "hash": "737219b48a6e6d0290d7cd5fba280a65"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\MangaRtlReader.tsx": {
+    "mtime": 1797511667.1291254,
+    "hash": "ef4d5c1d919631594b6ff679daf47eed"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\ReaderContainer.tsx": {
+    "mtime": 1797511667.219038,
+    "hash": "b8c19ad7f8b995b541750f5885166052"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\ReaderHud.tsx": {
+    "mtime": 1797511667.301378,
+    "hash": "fcd109acccba4fb193639a7461bf6a56"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\readerMemory.ts": {
+    "mtime": 1797510892.7578566,
+    "hash": "4db52e874c50f6bafba31fb85a1155b6"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\ReaderOverlay.tsx": {
+    "mtime": 1797342266.6455684,
+    "hash": "18d3739754ce98e69dcc5f26fb789fa3"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\ReaderSettingsSheet.tsx": {
+    "mtime": 1797346887.9537988,
+    "hash": "4671d23ec7d2784f6c32aa01be9a46f2"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\usePagePreloader.ts": {
+    "mtime": 1797504174.0496569,
+    "hash": "136f2e571fc8bfcac7890921a59203ed"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\reader\\WebtoonReader.tsx": {
+    "mtime": 1797511667.0425775,
+    "hash": "f2e78a67b7c84a6d6375979847150f51"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\anilistClient.ts": {
+    "mtime": 1797346855.7710638,
+    "hash": "3bb901e120ed8678c8bca1e51b689b0d"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\index.ts": {
+    "mtime": 1797344998.6422262,
+    "hash": "df248ce1d3a267d36805f69a99516538"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\malClient.ts": {
+    "mtime": 1797344886.235649,
+    "hash": "3d44162e14d1991ed1be4a09521f8d04"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\syncService.ts": {
+    "mtime": 1797344904.719625,
+    "hash": "8f94aa46aa2381a6e5cf2b43a93c7355"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\tokenStore.ts": {
+    "mtime": 1797344858.2670076,
+    "hash": "b700da1ad256da445f867b2e94b327c8"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\TrackerAuthWebViewModal.tsx": {
+    "mtime": 1797346875.069489,
+    "hash": "bb7b8a7de73cd1917764312f09483887"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\TrackerConnectFlow.tsx": {
+    "mtime": 1797346949.1817305,
+    "hash": "768e8868ae7cd965a79084ed9b557294"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\TrackerSetupModal.tsx": {
+    "mtime": 1797347934.077802,
+    "hash": "ed41cac4809e76770ec808b8d465710b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\trackers\\TrackerSheet.tsx": {
+    "mtime": 1797344989.281098,
+    "hash": "b1ea0e1d28190aca4855eb57c81ef316"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\vault\\index.ts": {
+    "mtime": 1797321875.3794012,
+    "hash": "c6d3d6f81eb86bf555b242f781c312e0"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\vault\\pinCrypto.ts": {
+    "mtime": 1797315182.2307258,
+    "hash": "c30796ccaaa5f06ce49d54ef27194e0a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\vault\\useVaultAutoLock.ts": {
+    "mtime": 1797321802.5050256,
+    "hash": "0dc4b62947eabc6130d5ad9e81e5b08b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\features\\vault\\VaultAuthModal.tsx": {
+    "mtime": 1797321863.7026563,
+    "hash": "2285469a4733497903a852238d2244e8"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\asurascans.ts": {
+    "mtime": 1797342313.267006,
+    "hash": "6f8ce8d5305545c8eb88fa4e624effef"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\http.ts": {
+    "mtime": 1797315083.1821122,
+    "hash": "96433112535e991bb927371e3fac8dd1"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\index.ts": {
+    "mtime": 1797504253.3525355,
+    "hash": "6762ab132e0af47afde5f09aeef86503"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\mangadistrict.ts": {
+    "mtime": 1797342313.369764,
+    "hash": "f595c7523d76cc015f57465a58d42d7a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\mangaforfree.ts": {
+    "mtime": 1797504235.9567869,
+    "hash": "7e21efb2b053680b740060211e7110d5"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\mangakakalot.ts": {
+    "mtime": 1797446507.6104362,
+    "hash": "bd6c790c6d2fe9cd8e74290608196679"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\mgeko.ts": {
+    "mtime": 1797342313.334291,
+    "hash": "7ee247f162785ad07952318ddc9b6b37"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\omegascans.ts": {
+    "mtime": 1797342313.3007283,
+    "hash": "a55c5bbbb9e5b67c83a0371981c12722"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\registry.ts": {
+    "mtime": 1797504253.2790685,
+    "hash": "8a65cff1ff4c8f707bb0c0b0b3cefb51"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\sources\\types.ts": {
+    "mtime": 1797342258.7759612,
+    "hash": "f4e828a4bb16ac3a5731dddf17c4681b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\index.ts": {
+    "mtime": 1797347051.9076483,
+    "hash": "af94454811569fa82a7e7e42eb46f9c5"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useBrowsePrefsStore.ts": {
+    "mtime": 1797342284.4848664,
+    "hash": "56ed54a311d77e4aa9ee833b62d5b63e"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useDownloadStore.ts": {
+    "mtime": 1797504119.4904332,
+    "hash": "809843c863025a01cabe23653495446c"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useHistoryStore.ts": {
+    "mtime": 1797504219.683553,
+    "hash": "86abc1c376a926716e526d390f3d10fc"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useLibraryStore.ts": {
+    "mtime": 1797347977.9108465,
+    "hash": "7ba45a39f3b27434a25c2a7888d8698d"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useSettingsStore.ts": {
+    "mtime": 1797315182.297221,
+    "hash": "a6a3fe07d8d47d761bde02f465c53660"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useTrackerStore.ts": {
+    "mtime": 1797344912.43013,
+    "hash": "d97ffa92a54bfd1ab0f257fd97b13273"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\store\\useVaultStore.ts": {
+    "mtime": 1797321784.8982477,
+    "hash": "f7176c6b14c61d7e9797d2d0d685befc"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\types\\download.ts": {
+    "mtime": 1797504073.4502492,
+    "hash": "16b6c0e872cbc1639341c28afbb59c52"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\types\\manga.ts": {
+    "mtime": 1797342258.740952,
+    "hash": "1d937bd620d0205263fb2a1bcd555a0b"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\src\\types\\tracker.ts": {
+    "mtime": 1797344838.401308,
+    "hash": "2414bcd43c7fab06a9aa74fd9976ca62"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\AGENTS.md": {
+    "mtime": 1797314144.55284,
+    "hash": "233d1484702a528f5dcb4333cd01bb43"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\android-icon-background.png": {
+    "mtime": 1797314183.0185957,
+    "hash": "2d65569cc0e2afdcea0af9f9902d4173"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\android-icon-foreground.png": {
+    "mtime": 1797314183.0211935,
+    "hash": "72e71a9c846c6aa4ae32476641a00e18"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\android-icon-monochrome.png": {
+    "mtime": 1797314183.024206,
+    "hash": "1e097dab989759fc0b69440092ca22cd"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\favicon.png": {
+    "mtime": 1797314183.0257168,
+    "hash": "d9f444efbdfbe7931aa93beada07318a"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\icon.png": {
+    "mtime": 1797314183.0313365,
+    "hash": "cb975bba2216ce10a60e6c0ffe9941a2"
+  },
+  "C:\\Users\\USER\\Desktop\\IOS App\\assets\\splash-icon.png": {
+    "mtime": 1797314183.0343363,
+    "hash": "97dae5a0e62ad8551d8a31897b425e63"
+  }
+}

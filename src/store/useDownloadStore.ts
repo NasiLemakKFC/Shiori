@@ -16,6 +16,7 @@ import {
   getDownloadQueueState,
   pausePrivateDownloadsOnVaultLock,
   pauseQueue as managerPauseQueue,
+  reconcileDownloadStorageSizes,
   resumeQueue as managerResumeQueue,
   retryDownload,
   sanitizeDownloadKey,
@@ -25,6 +26,7 @@ import {
 import type {
   DownloadedChapterRecord,
   DownloadedMangaGroup,
+  DownloadStorageSummary,
   EnqueueDownloadInput,
 } from '../types/download';
 import { onVaultLock, useVaultStore } from './useVaultStore';
@@ -75,6 +77,7 @@ export interface DownloadStoreState {
     isPrivate: boolean,
   ) => Promise<void>;
   clearPrivateData: () => void;
+  reconcileStorageSizes: (force?: boolean) => Promise<void>;
 
   getChapterDownload: (
     sourceId: string,
@@ -84,6 +87,8 @@ export interface DownloadStoreState {
   getDownloadedGroups: (isPrivate: boolean) => DownloadedMangaGroup[];
   getActiveQueue: (isPrivate: boolean) => DownloadedChapterRecord[];
   getDownloadedCountForManga: (sourceId: string, mangaId: string) => number;
+  getStorageBytesForManga: (sourceId: string, mangaId: string) => number;
+  getStorageSummary: (isPrivate: boolean) => DownloadStorageSummary;
 }
 
 export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
@@ -137,6 +142,9 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     if (queuedIds.length > 0) {
       seedPendingQueueIds(queuedIds);
     }
+
+    // Backfill disk sizes for any pre-existing completed downloads with 0 bytes recorded
+    void reconcileDownloadStorageSizes(Object.values(merged), { force: false });
   },
 
   loadPrivateDownloads: async () => {
@@ -171,6 +179,9 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     if (privateQueuedIds.length > 0) {
       seedPendingQueueIds(privateQueuedIds);
     }
+
+    // Backfill disk sizes for any pre-existing private completed downloads with 0 bytes
+    void reconcileDownloadStorageSizes(privateRecords, { force: false });
   },
 
   enqueueChapter: async (input) => {
@@ -396,6 +407,14 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     });
   },
 
+  reconcileStorageSizes: async (force = false) => {
+    const vaultUnlocked = useVaultStore.getState().isUnlocked;
+    const records = Object.values(get().recordsByChapterKey).filter(
+      (record) => !record.isPrivate || vaultUnlocked,
+    );
+    await reconcileDownloadStorageSizes(records, { force });
+  },
+
   getChapterDownload: (sourceId, mangaId, chapterId) => {
     const id = buildChapterLookupKey(sourceId, mangaId, chapterId);
     const record = get().recordsByChapterKey[id] ?? null;
@@ -509,6 +528,66 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
       count += 1;
     }
     return count;
+  },
+
+  getStorageBytesForManga: (sourceId, mangaId) => {
+    const mangaKey = makeMangaKey(sourceId, mangaId);
+    const vaultUnlocked = useVaultStore.getState().isUnlocked;
+    let total = 0;
+    for (const record of Object.values(get().recordsByChapterKey)) {
+      if (record.mangaKey !== mangaKey || record.status !== 'completed') {
+        continue;
+      }
+      if (record.isPrivate && !vaultUnlocked) {
+        continue;
+      }
+      total += Math.max(0, record.totalBytes);
+    }
+    return total;
+  },
+
+  getStorageSummary: (isPrivate) => {
+    if (isPrivate && !useVaultStore.getState().isUnlocked) {
+      return {
+        completedBytes: 0,
+        pendingBytes: 0,
+        totalBytes: 0,
+        completedChapterCount: 0,
+        seriesCount: 0,
+        averageBytesPerChapter: 0,
+      };
+    }
+
+    let completedBytes = 0;
+    let pendingBytes = 0;
+    let completedChapterCount = 0;
+    const seriesKeys = new Set<string>();
+
+    for (const record of Object.values(get().recordsByChapterKey)) {
+      if (record.isPrivate !== isPrivate) {
+        continue;
+      }
+      const bytes = Math.max(0, record.totalBytes);
+      if (record.status === 'completed') {
+        completedBytes += bytes;
+        completedChapterCount += 1;
+        seriesKeys.add(record.mangaKey);
+      } else {
+        pendingBytes += bytes;
+      }
+    }
+
+    return {
+      completedBytes,
+      pendingBytes,
+      totalBytes: completedBytes + pendingBytes,
+      completedChapterCount,
+      seriesCount: seriesKeys.size,
+      averageBytesPerChapter:
+        completedChapterCount > 0
+          ? Math.round(completedBytes / completedChapterCount)
+          : 0,
+    };
   },
 }));
 

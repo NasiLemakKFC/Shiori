@@ -52,6 +52,21 @@ export interface DownloadedMangaGroup {
   chapters: DownloadedChapterRecord[];
 }
 
+export interface DownloadStorageSummary {
+  /** Total storage in bytes used by completed downloaded chapters in this scope. */
+  completedBytes: number;
+  /** Partial storage in bytes used by queued, active, or failed downloads in this scope. */
+  pendingBytes: number;
+  /** Combined total storage in bytes (`completedBytes + pendingBytes`). */
+  totalBytes: number;
+  /** Number of completed downloaded chapters in this scope. */
+  completedChapterCount: number;
+  /** Number of distinct manga series with at least one completed download. */
+  seriesCount: number;
+  /** Average size in bytes per completed chapter (`0` when no completed chapters). */
+  averageBytesPerChapter: number;
+}
+
 export interface EnqueueDownloadInput {
   sourceId: string;
   /** Source-local manga ID or canonical SQLite key (`${sourceId}::${sourceMangaId}`). */

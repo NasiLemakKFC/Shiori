@@ -24,6 +24,8 @@ export {
 
 export { asuraScansSource } from './asurascans';
 export { mangaDistrictSource } from './mangadistrict';
+export { mangaForFreeSource } from './mangaforfree';
+export { mangaKakalotSource } from './mangakakalot';
 export { mgekoSource } from './mgeko';
 export { omegaScansSource } from './omegascans';
 

@@ -31,6 +31,10 @@ import {
 } from './ReaderSettingsSheet';
 import { ReaderOverlay, type ReaderTintPreset } from './ReaderOverlay';
 import { ChapterDrawerModal } from './ChapterDrawerModal';
+import {
+  clearReaderImageMemoryCache,
+  useReaderMemoryGuard,
+} from './readerMemory';
 
 export type { ChapterSummary };
 
@@ -356,13 +360,18 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
     return { pages, headers };
   }, [isContinuousWebtoon, chaptersStream, displayedChapter.id, pages, headers]);
 
-  usePagePreloader({
+  const { clearPrefetchCache } = usePagePreloader({
     pages: activePreloadChunk.pages,
     currentIndex: currentPage,
     headers: activePreloadChunk.headers,
     preloadCount: localPreloadCount,
     enabled: !isLoadingPages && activePreloadChunk.pages.length > 0,
   });
+
+  const isAppActive = useReaderMemoryGuard(
+    displayedChapter.id,
+    clearPrefetchCache
+  );
 
   const bgHex = useMemo(
     () => resolveBackgroundHex(backgroundColor),
@@ -448,6 +457,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
       }
       // Preserve current page when switching between Webtoon and Manga RTL mid-chapter
       setSeedState({ chapterId: displayedChapter.id, page: currentPage });
+      clearReaderImageMemoryCache();
       if (nextMode !== 'webtoon' && localAutoScrollEnabled) {
         setLocalAutoScrollEnabled(false);
         onChangeAutoScrollEnabled?.(false);
@@ -505,10 +515,12 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
 
   const handleChangeContinuousScroll = useCallback(
     (enabled: boolean) => {
+      // Preserve current page when toggling continuous scroll (which remounts WebtoonReader)
+      setSeedState({ chapterId: displayedChapter.id, page: currentPage });
       setLocalContinuousScroll(enabled);
       onChangeContinuousScroll?.(enabled);
     },
-    [onChangeContinuousScroll]
+    [displayedChapter.id, currentPage, onChangeContinuousScroll]
   );
 
   const handleChangeDimLevel = useCallback(
@@ -672,6 +684,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           panelGap={webtoonGap}
           cropBorders={localCropBorders}
           isLoadingNextChapter={isLoadingNextChapter}
+          isAppActive={isAppActive}
           onPageChange={handlePageChange}
           onToggleHud={handleToggleHud}
           onRequestNextChapter={onRequestNextChapter}
@@ -694,6 +707,7 @@ export const ReaderContainer: React.FC<ReaderContainerProps> = ({
           backgroundColor={bgHex}
           cropBorders={localCropBorders}
           isLoadingNextChapter={isLoadingNextChapter}
+          isAppActive={isAppActive}
           onPageChange={handlePageChange}
           onToggleHud={handleToggleHud}
           onRequestNextChapter={onRequestNextChapter}

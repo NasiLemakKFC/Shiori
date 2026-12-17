@@ -1,6 +1,8 @@
 import type { SourceManga } from '../types/manga';
 import { asuraScansSource } from './asurascans';
 import { mangaDistrictSource } from './mangadistrict';
+import { mangaForFreeSource } from './mangaforfree';
+import { mangaKakalotSource } from './mangakakalot';
 import { mgekoSource } from './mgeko';
 import { omegaScansSource } from './omegascans';
 import { CloudflareRequiredError, type MangaSource } from './types';
@@ -13,6 +15,8 @@ export const SOURCES: readonly MangaSource[] = [
   omegaScansSource,
   mgekoSource,
   mangaDistrictSource,
+  mangaKakalotSource,
+  mangaForFreeSource,
 ] as const;
 
 const SOURCE_MAP = new Map<string, MangaSource>(

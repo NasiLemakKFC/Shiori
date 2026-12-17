@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { Image } from 'expo-image';
 import type { PageImage } from '../../types/manga';
+import { isLikelyAnimatedImageUrl } from './readerMemory';
 
 const MIN_PRELOAD_COUNT = 3;
 const MAX_PRELOAD_COUNT = 5;
@@ -61,7 +62,8 @@ function serializeHeaders(headers?: Record<string, string>): string {
 
 /**
  * Proactively prefetches the next 3–5 chapter pages into expo-image's
- * memory-disk cache ahead of the user's current reading position.
+ * disk cache ahead of the user's current reading position without decoding
+ * full bitmaps or animated GIF/WebP frames into RAM prematurely.
  */
 export function usePagePreloader({
   pages,
@@ -111,6 +113,12 @@ export function usePagePreloader({
         continue;
       }
 
+      // Avoid prefetching heavy animated GIF/APNG panels multiple pages ahead;
+      // only warm disk cache when an animated panel is the immediate next page.
+      if (i > startIndex && isLikelyAnimatedImageUrl(url)) {
+        continue;
+      }
+
       prefetchedUrlsRef.current.add(url);
 
       const effectiveHeaders = mergeHeaders(headers, page.headers);
@@ -131,8 +139,8 @@ export function usePagePreloader({
 
     batches.forEach(({ urls, headers: batchHeaders }) => {
       const options = batchHeaders
-        ? { cachePolicy: 'memory-disk' as const, headers: batchHeaders }
-        : { cachePolicy: 'memory-disk' as const };
+        ? { cachePolicy: 'disk' as const, headers: batchHeaders }
+        : { cachePolicy: 'disk' as const };
 
       void Image.prefetch(urls, options)
         .then((succeeded) => {

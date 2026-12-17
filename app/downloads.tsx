@@ -18,7 +18,10 @@ import {
   EmptyState,
   type SegmentedOption,
 } from '../src/components';
-import { formatDownloadBytes } from '../src/features/downloads';
+import {
+  formatDownloadBytes,
+  getDeviceAvailableStorageBytes,
+} from '../src/features/downloads';
 import { getSourceById } from '../src/sources';
 import { useDownloadStore, useVaultStore } from '../src/store';
 import { colors, layout, radii, spacing, typography } from '../src/theme/tokens';
@@ -51,8 +54,10 @@ export default function DownloadsScreen() {
   const deleteMangaDownloads = useDownloadStore((s) => s.deleteMangaDownloads);
   const clearDownloads = useDownloadStore((s) => s.clearDownloads);
   const retryChapter = useDownloadStore((s) => s.retryChapter);
+  const reconcileStorageSizes = useDownloadStore((s) => s.reconcileStorageSizes);
   const getDownloadedGroups = useDownloadStore((s) => s.getDownloadedGroups);
   const getActiveQueue = useDownloadStore((s) => s.getActiveQueue);
+  const getStorageSummary = useDownloadStore((s) => s.getStorageSummary);
 
   const accent = isUnlocked ? colors.vault : colors.accent;
   const accentMuted = isUnlocked ? colors.vaultMuted : colors.accentMuted;
@@ -74,21 +79,43 @@ export default function DownloadsScreen() {
   const [expandedMangaKeys, setExpandedMangaKeys] = useState<
     Record<string, boolean>
   >({});
+  const [isRecalculatingStorage, setIsRecalculatingStorage] = useState(false);
+  const [deviceFreeBytes, setDeviceFreeBytes] = useState<number | null>(() =>
+    getDeviceAvailableStorageBytes(),
+  );
 
-  // Clear local expanded state when Vault locks or switches scope
+  // Clear local expanded state and reconcile any missing disk sizes when scope changes
   useEffect(() => {
     setExpandedMangaKeys({});
-  }, [isUnlocked]);
+    void reconcileStorageSizes(false);
+    setDeviceFreeBytes(getDeviceAvailableStorageBytes());
+  }, [isUnlocked, reconcileStorageSizes]);
 
-  const totalCompletedChapters = useMemo(
-    () => groups.reduce((sum, group) => sum + group.chapterCount, 0),
-    [groups],
+  const storageSummary = useMemo(
+    () => getStorageSummary(isUnlocked),
+    [getStorageSummary, isUnlocked, recordsByChapterKey],
   );
 
-  const totalStorageBytes = useMemo(
-    () => groups.reduce((sum, group) => sum + group.totalBytes, 0),
-    [groups],
-  );
+  const totalCompletedChapters = storageSummary.completedChapterCount;
+  const totalStorageBytes = storageSummary.totalBytes;
+
+  // Refresh free device storage estimate whenever download storage totals change
+  useEffect(() => {
+    setDeviceFreeBytes(getDeviceAvailableStorageBytes());
+  }, [totalStorageBytes]);
+
+  const handleRecalculateStorage = useCallback(() => {
+    if (isRecalculatingStorage) return;
+    setIsRecalculatingStorage(true);
+    void (async () => {
+      try {
+        await reconcileStorageSizes(true);
+        setDeviceFreeBytes(getDeviceAvailableStorageBytes());
+      } finally {
+        setIsRecalculatingStorage(false);
+      }
+    })();
+  }, [isRecalculatingStorage, reconcileStorageSizes]);
 
   const hasAnyDownloads = groups.length > 0 || queue.length > 0;
 
@@ -275,6 +302,11 @@ export default function DownloadsScreen() {
       const source = getSourceById(item.sourceId);
       const coverSource = getCoverSource(item.sourceId, item.mangaCoverUrl);
       const isExpanded = Boolean(expandedMangaKeys[item.mangaKey]);
+      const storageShareRatio =
+        storageSummary.completedBytes > 0
+          ? Math.min(1, Math.max(0, item.totalBytes / storageSummary.completedBytes))
+          : 0;
+      const storageSharePercent = Math.round(storageShareRatio * 100);
 
       return (
         <View
@@ -327,11 +359,41 @@ export default function DownloadsScreen() {
                 ) : null}
               </View>
 
-              <Text style={styles.groupStats}>
-                {item.chapterCount}{' '}
-                {item.chapterCount === 1 ? 'chapter' : 'chapters'} ·{' '}
-                {formatDownloadBytes(item.totalBytes)}
-              </Text>
+              <View style={styles.groupStatsRow}>
+                <Text style={styles.groupStats}>
+                  {item.chapterCount}{' '}
+                  {item.chapterCount === 1 ? 'chapter' : 'chapters'}
+                </Text>
+                <View
+                  style={[
+                    styles.groupSizeBadge,
+                    { backgroundColor: accentMuted },
+                  ]}
+                >
+                  <Text style={[styles.groupSizeText, { color: accent }]}>
+                    {formatDownloadBytes(item.totalBytes)}
+                  </Text>
+                </View>
+                {groups.length > 1 && storageSharePercent > 0 ? (
+                  <Text style={styles.groupShareText}>
+                    {storageSharePercent}%
+                  </Text>
+                ) : null}
+              </View>
+
+              {storageSummary.completedBytes > 0 ? (
+                <View style={styles.groupShareTrack}>
+                  <View
+                    style={[
+                      styles.groupShareFill,
+                      {
+                        width: `${Math.max(4, storageSharePercent)}%`,
+                        backgroundColor: accent,
+                      },
+                    ]}
+                  />
+                </View>
+              ) : null}
             </View>
 
             <AnimatedPressable
@@ -403,12 +465,19 @@ export default function DownloadsScreen() {
                       <Text style={styles.chapterTitle} numberOfLines={1}>
                         {chapter.chapterTitle}
                       </Text>
-                      <Text style={styles.chapterMeta} numberOfLines={1}>
-                        {chapter.pageCount > 0
-                          ? `${chapter.pageCount} pages · `
-                          : ''}
-                        {formatDownloadBytes(chapter.totalBytes)}
-                      </Text>
+                      <View style={styles.chapterMetaRow}>
+                        {chapter.pageCount > 0 ? (
+                          <Text style={styles.chapterMeta} numberOfLines={1}>
+                            {chapter.pageCount}{' '}
+                            {chapter.pageCount === 1 ? 'page' : 'pages'}
+                          </Text>
+                        ) : null}
+                        <View style={styles.chapterSizePill}>
+                          <Text style={styles.chapterSizeText}>
+                            {formatDownloadBytes(chapter.totalBytes)}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
 
                     <View style={styles.chapterActions}>
@@ -457,12 +526,14 @@ export default function DownloadsScreen() {
       accent,
       accentMuted,
       expandedMangaKeys,
+      groups.length,
       handleConfirmDeleteChapter,
       handleConfirmDeleteManga,
       handleOpenChapterOffline,
       handleOpenManga,
       handleToggleExpand,
       isUnlocked,
+      storageSummary.completedBytes,
     ],
   );
 
@@ -497,14 +568,17 @@ export default function DownloadsScreen() {
           ? colors.danger
           : colors.textSecondary;
 
+      const downloadedSizeSuffix =
+        item.totalBytes > 0 ? ` · ${formatDownloadBytes(item.totalBytes)}` : '';
+
       const progressCaption = isFailed
         ? item.errorMessage?.trim() || 'Download failed'
         : isDownloading
           ? item.pageCount > 0
-            ? `${item.downloadedPages} / ${item.pageCount} pages`
+            ? `${item.downloadedPages} / ${item.pageCount} pages${downloadedSizeSuffix}`
             : 'Fetching pages...'
           : item.pageCount > 0 && item.downloadedPages > 0
-            ? `${item.downloadedPages} / ${item.pageCount} pages`
+            ? `${item.downloadedPages} / ${item.pageCount} pages${downloadedSizeSuffix}`
             : 'Waiting in queue';
 
       return (
@@ -666,18 +740,6 @@ export default function DownloadsScreen() {
                 {isUnlocked ? 'Private Downloads' : 'Downloads'}
               </Text>
             </View>
-
-            <View
-              style={[
-                styles.storagePill,
-                { backgroundColor: accentMuted },
-              ]}
-            >
-              <Ionicons name="hardware-chip-outline" size={11} color={accent} />
-              <Text style={[styles.storagePillText, { color: accent }]}>
-                {formatDownloadBytes(totalStorageBytes)}
-              </Text>
-            </View>
           </View>
         </View>
 
@@ -703,6 +765,109 @@ export default function DownloadsScreen() {
             Clear All
           </Text>
         </AnimatedPressable>
+      </View>
+
+      {/* Storage Usage Summary Card */}
+      <View style={styles.summaryWrap}>
+        <View
+          style={[
+            styles.summaryCard,
+            isUnlocked && { borderColor: colors.vaultBorder },
+          ]}
+        >
+          <View style={styles.summaryTopRow}>
+            <View style={styles.summaryTitleGroup}>
+              <View
+                style={[
+                  styles.summaryIconBox,
+                  { backgroundColor: accentMuted },
+                ]}
+              >
+                <Ionicons name="server-outline" size={17} color={accent} />
+              </View>
+              <View style={styles.summaryValueBlock}>
+                <Text style={styles.summaryLabel}>
+                  {isUnlocked ? 'Vault Storage Used' : 'Offline Storage Used'}
+                </Text>
+                <View style={styles.summaryValueRow}>
+                  <Text style={styles.summaryBytesValue}>
+                    {formatDownloadBytes(totalStorageBytes)}
+                  </Text>
+                  {storageSummary.pendingBytes > 0 ? (
+                    <Text style={styles.summaryPendingNote}>
+                      (incl. {formatDownloadBytes(storageSummary.pendingBytes)} active)
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+
+            <AnimatedPressable
+              onPress={handleRecalculateStorage}
+              disabled={isRecalculatingStorage}
+              pressScale={0.92}
+              haptic="selection"
+              hitSlop={layout.hitSlop}
+              style={[
+                styles.recalcBtn,
+                isRecalculatingStorage && styles.recalcBtnBusy,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Recalculate download storage size"
+            >
+              <Ionicons
+                name="refresh-outline"
+                size={15}
+                color={colors.textSecondary}
+              />
+            </AnimatedPressable>
+          </View>
+
+          <View style={styles.summaryMetricsRow}>
+            <View style={styles.summaryMetric}>
+              <Text style={styles.summaryMetricValue}>
+                {storageSummary.completedChapterCount}
+              </Text>
+              <Text style={styles.summaryMetricLabel}>
+                {storageSummary.completedChapterCount === 1
+                  ? 'Chapter'
+                  : 'Chapters'}
+              </Text>
+            </View>
+
+            <View style={styles.summaryMetricDivider} />
+
+            <View style={styles.summaryMetric}>
+              <Text style={styles.summaryMetricValue}>
+                {storageSummary.seriesCount}
+              </Text>
+              <Text style={styles.summaryMetricLabel}>Series</Text>
+            </View>
+
+            <View style={styles.summaryMetricDivider} />
+
+            <View style={styles.summaryMetric}>
+              <Text style={styles.summaryMetricValue}>
+                {storageSummary.completedChapterCount > 0
+                  ? formatDownloadBytes(storageSummary.averageBytesPerChapter)
+                  : '—'}
+              </Text>
+              <Text style={styles.summaryMetricLabel}>Avg / Ch</Text>
+            </View>
+
+            {deviceFreeBytes !== null ? (
+              <>
+                <View style={styles.summaryMetricDivider} />
+                <View style={styles.summaryMetric}>
+                  <Text style={styles.summaryMetricValue}>
+                    {formatDownloadBytes(deviceFreeBytes)}
+                  </Text>
+                  <Text style={styles.summaryMetricLabel}>Device Free</Text>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
       </View>
 
       {/* Collection / Queue Segmented Control */}
@@ -885,19 +1050,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textPrimary,
   },
-  storagePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
-    borderRadius: radii.pill,
-  },
-  storagePillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
   clearAllBtn: {
     paddingHorizontal: spacing.md,
     paddingVertical: 7,
@@ -918,6 +1070,108 @@ const styles = StyleSheet.create({
   },
   clearAllTextDisabled: {
     color: colors.textTertiary,
+  },
+  summaryWrap: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  summaryCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.md,
+  },
+  summaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  summaryTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    flex: 1,
+  },
+  summaryIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  summaryValueBlock: {
+    flex: 1,
+    gap: 2,
+  },
+  summaryLabel: {
+    ...typography.caption2,
+    color: colors.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  summaryValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  summaryBytesValue: {
+    ...typography.title2,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  summaryPendingNote: {
+    ...typography.caption2,
+    color: colors.textTertiary,
+    fontVariant: ['tabular-nums'],
+  },
+  recalcBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recalcBtnBusy: {
+    opacity: 0.45,
+  },
+  summaryMetricsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: radii.md,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    paddingVertical: spacing.sm + 2,
+    paddingHorizontal: spacing.xs,
+  },
+  summaryMetric: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  summaryMetricValue: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  summaryMetricLabel: {
+    fontSize: 10.5,
+    fontWeight: '500',
+    color: colors.textTertiary,
+  },
+  summaryMetricDivider: {
+    width: layout.hairline,
+    height: 24,
+    backgroundColor: colors.border,
   },
   segmentedWrap: {
     paddingHorizontal: spacing.lg,
@@ -984,10 +1238,43 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.textSecondary,
   },
+  groupStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.xs + 2,
+  },
   groupStats: {
     ...typography.caption1,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  groupSizeBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+  },
+  groupSizeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  groupShareText: {
+    ...typography.caption2,
     color: colors.textTertiary,
     fontVariant: ['tabular-nums'],
+  },
+  groupShareTrack: {
+    height: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
+    overflow: 'hidden',
+    marginTop: 2,
+  },
+  groupShareFill: {
+    height: '100%',
+    borderRadius: radii.pill,
+    opacity: 0.85,
   },
   deleteMangaBtn: {
     width: 36,
@@ -1039,17 +1326,36 @@ const styles = StyleSheet.create({
   },
   chapterInfo: {
     flex: 1,
-    gap: 2,
+    gap: 4,
   },
   chapterTitle: {
     fontSize: 13.5,
     fontWeight: '600',
     color: colors.textPrimary,
   },
+  chapterMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+  },
   chapterMeta: {
     ...typography.caption2,
     color: colors.textTertiary,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  chapterSizePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: radii.xs + 2,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  chapterSizeText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.textSecondary,
     fontVariant: ['tabular-nums'],
   },
   chapterActions: {

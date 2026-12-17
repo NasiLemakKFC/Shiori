@@ -42,6 +42,12 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import type { Chapter, PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
+import {
+  clearReaderImageMemoryCache,
+  isDefinitelyStaticImageUrl,
+  isLikelyAnimatedImageUrl,
+  markAnimatedImageUrl,
+} from './readerMemory';
 
 export type ChapterSummary = Pick<Chapter, 'id' | 'title' | 'chapterNumber'>;
 
@@ -189,6 +195,8 @@ export interface WebtoonReaderProps {
   cropBorders?: CropBorderMode;
   /** True while the next chapter is actively being fetched */
   isLoadingNextChapter?: boolean;
+  /** False when app is inactive/backgrounded — pauses animated GIF/WebP panels */
+  isAppActive?: boolean;
   onPageChange?: (pageIndex: number) => void;
   onToggleHud?: () => void;
   onRequestNextChapter?: () => void;
@@ -207,6 +215,8 @@ interface WebtoonPanelItemProps {
   cropBorders: CropBorderMode;
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
+  isVisible: boolean;
+  isAppActive: boolean;
 }
 
 const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
@@ -217,25 +227,59 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
     cropBorders,
     sharedHeaders,
     backgroundColor,
+    isVisible,
+    isAppActive,
   }) => {
     const [ratio, setRatio] = useState<number>(() => getInitialRatio(page));
-    const [isLoaded, setIsLoaded] = useState<boolean>(
-      () =>
-        (typeof page.width === 'number' &&
-          typeof page.height === 'number' &&
-          page.width > 0 &&
-          page.height > 0 &&
-          aspectRatioCache.has(page.imageUrl)) ||
-        false
-    );
+    const [isLoaded, setIsLoaded] = useState<boolean>(false);
     const [hasError, setHasError] = useState(false);
     const [retryToken, setRetryToken] = useState(0);
+    const [isAnimated, setIsAnimated] = useState<boolean>(() =>
+      isLikelyAnimatedImageUrl(page.imageUrl)
+    );
+    const wasAnimatedMountedRef = useRef(false);
 
-    // Sync ratio if recycled cell receives a different page URL
+    const hasKnownDimensions =
+      (typeof page.width === 'number' &&
+        typeof page.height === 'number' &&
+        page.width > 0 &&
+        page.height > 0) ||
+      aspectRatioCache.has(page.imageUrl);
+
+    // Known animated panels (GIF/APNG/animated WebP) mount <Image> ONLY while visible
+    // and foregrounded, and unmount offscreen so iOS releases 100% of SDAnimatedImage
+    // frame buffers instead of pinning them in RAM while cells sit in FlatList's window.
+    // The outer panelContainer preserves the exact cached height so scrolling never jumps.
+    const shouldMountImage = !isAnimated || (isVisible && isAppActive);
+
+    // Sync state if recycled cell receives a different page URL
     useEffect(() => {
       setRatio(getInitialRatio(page));
+      setIsLoaded(false);
       setHasError(false);
+      setIsAnimated(isLikelyAnimatedImageUrl(page.imageUrl));
     }, [page.imageUrl, page.width, page.height]);
+
+    // When an animated panel unmounts offscreen or on background, reset load state
+    // and flush SDWebImage's memory cache (throttled) to reclaim frame buffers.
+    useEffect(() => {
+      if (isAnimated && shouldMountImage) {
+        wasAnimatedMountedRef.current = true;
+      } else if (wasAnimatedMountedRef.current) {
+        wasAnimatedMountedRef.current = false;
+        setIsLoaded(false);
+        clearReaderImageMemoryCache();
+      }
+    }, [isAnimated, shouldMountImage]);
+
+    useEffect(() => {
+      return () => {
+        if (wasAnimatedMountedRef.current) {
+          wasAnimatedMountedRef.current = false;
+          clearReaderImageMemoryCache();
+        }
+      };
+    }, [page.imageUrl]);
 
     const effectiveHeaders = useMemo(
       () => mergeHeaders(sharedHeaders, page.headers),
@@ -254,13 +298,23 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
       (event: ImageLoadEventData) => {
         setIsLoaded(true);
         setHasError(false);
-        const { width, height } = event.source;
+        const { width, height, isAnimated: sourceAnimated, mediaType } =
+          event.source;
         if (width > 0 && height > 0) {
           const exactRatio = height / width;
           cacheAspectRatio(page.imageUrl, exactRatio);
           setRatio((prev) =>
             Math.abs(exactRatio - prev) > 0.004 ? exactRatio : prev
           );
+        }
+        const detectedAnimated =
+          Boolean(sourceAnimated) ||
+          mediaType === 'image/gif' ||
+          mediaType === 'image/apng' ||
+          isLikelyAnimatedImageUrl(page.imageUrl);
+        if (detectedAnimated) {
+          markAnimatedImageUrl(page.imageUrl);
+          setIsAnimated(true);
         }
       },
       [page.imageUrl]
@@ -383,19 +437,30 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
         ) : (
           <>
             <View style={styles.panelCropFrame}>
-              <Image
-                key={retryToken}
-                source={imageSource}
-                style={layoutMetrics.imageStyle}
-                contentFit={layoutMetrics.contentFit}
-                cachePolicy="memory-disk"
-                recyclingKey={page.imageUrl}
-                transition={0}
-                onLoad={handleLoad}
-                onError={handleError}
-              />
+              {shouldMountImage ? (
+                <Image
+                  key={retryToken}
+                  source={imageSource}
+                  style={layoutMetrics.imageStyle}
+                  contentFit={layoutMetrics.contentFit}
+                  cachePolicy="disk"
+                  autoplay
+                  allowDownscaling
+                  useAppleWebpCodec
+                  enforceEarlyResizing={
+                    !isAnimated &&
+                    hasKnownDimensions &&
+                    isDefinitelyStaticImageUrl(page.imageUrl)
+                  }
+                  decodeFormat={isAnimated ? 'argb' : 'rgb'}
+                  recyclingKey={page.imageUrl}
+                  transition={0}
+                  onLoad={handleLoad}
+                  onError={handleError}
+                />
+              ) : null}
             </View>
-            {!isLoaded ? (
+            {shouldMountImage && !isLoaded ? (
               <View style={styles.panelPlaceholder} pointerEvents="none">
                 <ActivityIndicator size="small" color={colors.textMuted} />
                 <Text style={styles.placeholderPageText}>
@@ -464,6 +529,7 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       panelGap = 0,
       cropBorders = 'seamless',
       isLoadingNextChapter = false,
+      isAppActive = true,
       onPageChange,
       onToggleHud,
       onRequestNextChapter,
@@ -547,6 +613,53 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         isLastChunk: true,
       }));
     }, [isContinuousMode, chaptersStream, pages, headers, chapterLabel]);
+
+    // Seed initial visible keys so an animated panel on the opening screen mounts
+    // immediately without waiting for the first scroll/viewability callback.
+    const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => {
+      const initial = new Set<string>();
+      if (streamItems.length > 0) {
+        const start = Math.max(
+          0,
+          Math.min(streamItems.length - 1, initialPageIndex)
+        );
+        const end = Math.min(streamItems.length - 1, start + 1);
+        for (let i = start; i <= end; i++) {
+          const item = streamItems[i];
+          if (item?.type === 'page') {
+            initial.add(item.key);
+          }
+        }
+      }
+      return initial;
+    });
+    const visibleKeysRef = useRef<ReadonlySet<string>>(visibleKeys);
+    const hasViewabilityFiredRef = useRef(false);
+
+    useEffect(() => {
+      if (
+        !hasViewabilityFiredRef.current &&
+        visibleKeysRef.current.size === 0 &&
+        streamItems.length > 0
+      ) {
+        const initial = new Set<string>();
+        const start = Math.max(
+          0,
+          Math.min(streamItems.length - 1, initialPageIndex)
+        );
+        const end = Math.min(streamItems.length - 1, start + 1);
+        for (let i = start; i <= end; i++) {
+          const item = streamItems[i];
+          if (item?.type === 'page') {
+            initial.add(item.key);
+          }
+        }
+        if (initial.size > 0) {
+          visibleKeysRef.current = initial;
+          setVisibleKeys(initial);
+        }
+      }
+    }, [streamItems, initialPageIndex]);
 
     const flatListRef = useRef<FlatList<WebtoonStreamItem>>(null);
     const scrollOffsetRef = useRef(0);
@@ -939,16 +1052,23 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
       width: `${Math.round(pullProgressShared.value * 100)}%`,
     }));
 
-    // Stable viewability tracking (viewAreaCoverage handles ultra-tall webtoon strips)
+    // Stable viewability tracking: 1% threshold + 0ms delay ensures BOTH ultra-tall
+    // strips and short animated GIF panels mount immediately on entry and unmount on exit
     const viewabilityConfig = useRef({
-      viewAreaCoveragePercentThreshold: 25,
-      minimumViewTime: 50,
+      viewAreaCoveragePercentThreshold: 1,
+      minimumViewTime: 0,
     }).current;
 
     const onViewableItemsChanged = useRef<
       NonNullable<FlatListProps<WebtoonStreamItem>['onViewableItemsChanged']>
     >(({ viewableItems }) => {
+      hasViewabilityFiredRef.current = true;
       if (viewableItems.length === 0) {
+        if (visibleKeysRef.current.size > 0) {
+          const empty = new Set<string>();
+          visibleKeysRef.current = empty;
+          setVisibleKeys(empty);
+        }
         return;
       }
 
@@ -958,12 +1078,14 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
         WebtoonStreamItem,
         { type: 'page' }
       > | null = null;
+      const nextVisibleKeys = new Set<string>();
 
       for (const token of viewableItems) {
         const item = token.item as WebtoonStreamItem | undefined;
         if (!item || item.type !== 'page') {
           continue;
         }
+        nextVisibleKeys.add(item.key);
         if (firstVisiblePage === null) {
           firstVisiblePage = item;
         }
@@ -975,6 +1097,22 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             deepestLastChunkPage = item;
           }
         }
+      }
+
+      // Only update visibleKeys state when the visible page set actually changes
+      const prevVisible = visibleKeysRef.current;
+      let visibleChanged = prevVisible.size !== nextVisibleKeys.size;
+      if (!visibleChanged) {
+        for (const key of nextVisibleKeys) {
+          if (!prevVisible.has(key)) {
+            visibleChanged = true;
+            break;
+          }
+        }
+      }
+      if (visibleChanged) {
+        visibleKeysRef.current = nextVisibleKeys;
+        setVisibleKeys(nextVisibleKeys);
       }
 
       if (firstVisiblePage) {
@@ -1181,10 +1319,12 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             cropBorders={cropBorders}
             sharedHeaders={item.headers}
             backgroundColor={backgroundColor}
+            isVisible={visibleKeys.has(item.key)}
+            isAppActive={isAppActive}
           />
         );
       },
-      [panelWidth, panelGap, cropBorders, backgroundColor]
+      [panelWidth, panelGap, cropBorders, backgroundColor, visibleKeys, isAppActive]
     );
 
     const handleToggleAutoScrollPause = useCallback(() => {
@@ -1383,13 +1523,14 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
                   : { backgroundColor }
               }
               showsVerticalScrollIndicator={false}
+              scrollsToTop={false}
               contentInsetAdjustmentBehavior="never"
               overScrollMode="always"
               bounces
-              windowSize={7}
-              initialNumToRender={4}
-              maxToRenderPerBatch={4}
-              updateCellsBatchingPeriod={30}
+              windowSize={3}
+              initialNumToRender={3}
+              maxToRenderPerBatch={2}
+              updateCellsBatchingPeriod={50}
               removeClippedSubviews={false}
               viewabilityConfig={viewabilityConfig}
               onViewableItemsChanged={onViewableItemsChanged}
