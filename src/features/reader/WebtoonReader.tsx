@@ -43,7 +43,6 @@ import { scheduleOnRN } from 'react-native-worklets';
 import type { Chapter, PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 import {
-  clearReaderImageMemoryCache,
   isDefinitelyStaticImageUrl,
   isLikelyAnimatedImageUrl,
   markAnimatedImageUrl,
@@ -215,9 +214,9 @@ interface WebtoonPanelItemProps {
   cropBorders: CropBorderMode;
   sharedHeaders?: Record<string, string>;
   backgroundColor: string;
-  isVisible: boolean;
-  isNearVisible: boolean;
-  isPrimaryAnimated: boolean;
+  isNearStatic: boolean;
+  isNearAnimated: boolean;
+  isAllowedAnimated: boolean;
   isAppActive: boolean;
 }
 
@@ -229,9 +228,9 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
     cropBorders,
     sharedHeaders,
     backgroundColor,
-    isVisible,
-    isNearVisible,
-    isPrimaryAnimated,
+    isNearStatic,
+    isNearAnimated,
+    isAllowedAnimated,
     isAppActive,
   }) => {
     const [ratio, setRatio] = useState<number>(() => getInitialRatio(page));
@@ -251,19 +250,18 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
         page.height > 0) ||
       aspectRatioCache.has(page.imageUrl);
 
-    // Strict RAM mounting policy:
-    // - Known animated panels (.gif/.apng/confirmed animated .webp): ONLY mount the single
-    //   primary visible animated panel while foregrounded so two animated panels never
-    //   compete for iOS RAM simultaneously.
-    // - Unconfirmed .webp / extensionless URLs: ONLY mount while visible & foregrounded
-    //   (never decoded off-screen before the user reaches the panel).
-    // - Static .jpg/.jpeg/.png/.bmp panels: mount within [minVisibleIdx - 1, maxVisibleIdx + 1],
-    //   preserving exact cached containerHeight outside that window for zero scroll jump.
+    // Smooth + bounded RAM mounting policy:
+    // - Static .jpg/.jpeg/.png/.bmp panels: pre-mount ±2 around visible viewport.
+    // - Animated / .webp / extensionless panels: pre-mount ±1 around visible viewport while
+    //   foregrounded (capped to at most 2 concurrent known-animated panels) so panels are
+    //   already loaded before entering view with zero pop-in stutter and unmount 2+ panels away.
+    //   SDAnimatedImageView's clearBufferWhenStopped = true frees each panel's own frame buffer
+    //   on unmount without evicting surrounding static panels from memory cache.
     const shouldMountImage = isAnimated
-      ? isVisible && isAppActive && isPrimaryAnimated
+      ? isNearAnimated && isAppActive && isAllowedAnimated
       : !isStaticUrl
-        ? isVisible && isAppActive
-        : isNearVisible;
+        ? isNearAnimated && isAppActive
+        : isNearStatic;
 
     // Sync state if recycled cell receives a different page URL
     useEffect(() => {
@@ -273,26 +271,15 @@ const WebtoonPanelItem = React.memo<WebtoonPanelItemProps>(
       setIsAnimated(isLikelyAnimatedImageUrl(page.imageUrl));
     }, [page.imageUrl, page.width, page.height]);
 
-    // When an animated panel unmounts offscreen or on background, reset load state
-    // and flush SDWebImage's memory cache (throttled) to reclaim frame buffers.
+    // Reset load state when an animated panel unmounts offscreen or on background
     useEffect(() => {
       if (isAnimated && shouldMountImage) {
         wasAnimatedMountedRef.current = true;
       } else if (wasAnimatedMountedRef.current) {
         wasAnimatedMountedRef.current = false;
         setIsLoaded(false);
-        clearReaderImageMemoryCache();
       }
     }, [isAnimated, shouldMountImage]);
-
-    useEffect(() => {
-      return () => {
-        if (wasAnimatedMountedRef.current) {
-          wasAnimatedMountedRef.current = false;
-          clearReaderImageMemoryCache();
-        }
-      };
-    }, [page.imageUrl]);
 
     const effectiveHeaders = useMemo(
       () => mergeHeaders(sharedHeaders, page.headers),
@@ -1361,6 +1348,40 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
 
     const keyExtractor = useCallback((item: WebtoonStreamItem) => item.key, []);
 
+    // Cap concurrent mounted known-animated panels to at most 2 within ±1 of visible,
+    // prioritizing currently visible animated panels first, then adjacent ±1 neighbors.
+    const allowedAnimatedKeys = useMemo<ReadonlySet<string>>(() => {
+      const allowed = new Set<string>();
+      if (streamItems.length === 0) {
+        return allowed;
+      }
+      const lo = Math.max(0, visibility.minVisibleIndex - 1);
+      const hi = Math.min(streamItems.length - 1, visibility.maxVisibleIndex + 1);
+      // Pass 1: currently visible known-animated panels
+      for (let i = lo; i <= hi && allowed.size < 2; i++) {
+        const item = streamItems[i];
+        if (
+          item?.type === 'page' &&
+          visibility.visibleKeys.has(item.key) &&
+          isLikelyAnimatedImageUrl(item.page.imageUrl)
+        ) {
+          allowed.add(item.key);
+        }
+      }
+      // Pass 2: ±1 adjacent known-animated panels for seamless pre-mount
+      for (let i = lo; i <= hi && allowed.size < 2; i++) {
+        const item = streamItems[i];
+        if (
+          item?.type === 'page' &&
+          !allowed.has(item.key) &&
+          isLikelyAnimatedImageUrl(item.page.imageUrl)
+        ) {
+          allowed.add(item.key);
+        }
+      }
+      return allowed;
+    }, [streamItems, visibility]);
+
     const renderItem = useCallback(
       ({ item, index }: ListRenderItemInfo<WebtoonStreamItem>) => {
         if (item.type === 'divider') {
@@ -1372,13 +1393,14 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             />
           );
         }
-        const isVisible = visibility.visibleKeys.has(item.key);
-        const isNearVisible =
+        const isNearStatic =
+          index >= visibility.minVisibleIndex - 2 &&
+          index <= visibility.maxVisibleIndex + 2;
+        const isNearAnimated =
           index >= visibility.minVisibleIndex - 1 &&
           index <= visibility.maxVisibleIndex + 1;
-        const isPrimaryAnimated =
-          visibility.primaryAnimatedKey === null ||
-          visibility.primaryAnimatedKey === item.key;
+        const isAllowedAnimated =
+          allowedAnimatedKeys.size < 2 || allowedAnimatedKeys.has(item.key);
 
         return (
           <WebtoonPanelItem
@@ -1388,14 +1410,22 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
             cropBorders={cropBorders}
             sharedHeaders={item.headers}
             backgroundColor={backgroundColor}
-            isVisible={isVisible}
-            isNearVisible={isNearVisible}
-            isPrimaryAnimated={isPrimaryAnimated}
+            isNearStatic={isNearStatic}
+            isNearAnimated={isNearAnimated}
+            isAllowedAnimated={isAllowedAnimated}
             isAppActive={isAppActive}
           />
         );
       },
-      [panelWidth, panelGap, cropBorders, backgroundColor, visibility, isAppActive]
+      [
+        panelWidth,
+        panelGap,
+        cropBorders,
+        backgroundColor,
+        visibility,
+        allowedAnimatedKeys,
+        isAppActive,
+      ]
     );
 
     const handleToggleAutoScrollPause = useCallback(() => {
@@ -1598,11 +1628,11 @@ export const WebtoonReader = forwardRef<WebtoonReaderHandle, WebtoonReaderProps>
               contentInsetAdjustmentBehavior="never"
               overScrollMode="always"
               bounces
-              windowSize={2}
-              initialNumToRender={2}
-              maxToRenderPerBatch={1}
+              windowSize={3}
+              initialNumToRender={3}
+              maxToRenderPerBatch={2}
               updateCellsBatchingPeriod={50}
-              removeClippedSubviews={true}
+              removeClippedSubviews={false}
               viewabilityConfig={viewabilityConfig}
               onViewableItemsChanged={onViewableItemsChanged}
               onScroll={handleScroll}

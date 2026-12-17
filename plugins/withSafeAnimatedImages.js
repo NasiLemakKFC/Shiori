@@ -2,15 +2,15 @@ const fs = require('fs');
 const path = require('path');
 const { withDangerousMod } = require('expo/config-plugins');
 
-const INIT_MARKER = 'sdImageView.maxBufferSize = 4 * 1024 * 1024';
+const INIT_MARKER = 'sdImageView.maxBufferSize = 16 * 1024 * 1024';
 const INIT_ANCHOR = 'sdImageView.layer.minificationFilter = .trilinear';
 const INIT_PATCH = `${INIT_ANCHOR}
 
-    // [withSafeAnimatedImages] Cap animated GIF/WebP frame buffer to 4MB & release on stop
-    sdImageView.maxBufferSize = 4 * 1024 * 1024
+    // [withSafeAnimatedImages] Cap animated GIF/WebP frame buffer to 16MB & release on stop
+    sdImageView.maxBufferSize = 16 * 1024 * 1024
     sdImageView.shouldIncrementalLoad = true
     sdImageView.clearBufferWhenStopped = true
-    sdImageView.runLoopMode = .default`;
+    sdImageView.runLoopMode = .common`;
 
 const SCALE_MARKER = 'let animatedScale = min(screenScale, 1.5)';
 const SCALE_ANCHOR =
@@ -75,9 +75,10 @@ function resolveExpoImageViewSwiftPath(projectRoot) {
 
 /**
  * Expo Config Plugin: patches expo-image's iOS ImageView.swift during
- * `expo prebuild --platform ios` so SDAnimatedImageView uses a bounded 4 MB
- * frame buffer, clears buffers when stopped, pauses decode during active scroll
- * momentum, and caps animated frame downscaling to 1.5x (instead of 3x Retina).
+ * `expo prebuild --platform ios` so SDAnimatedImageView uses a bounded 16 MB
+ * frame buffer, clears buffers when stopped, runs on .common runLoopMode so
+ * animations stay smooth while scrolling, and caps animated frame downscaling
+ * to 1.5x (instead of 3x Retina).
  */
 function withSafeAnimatedImages(config) {
   return withDangerousMod(config, [
@@ -103,7 +104,7 @@ function withSafeAnimatedImages(config) {
         if (changed) {
           fs.writeFileSync(targetPath, content, 'utf8');
           console.log(
-            '[withSafeAnimatedImages] Patched expo-image/ios/ImageView.swift with 4MB buffer cap & 1.5x animated scale cap.'
+            '[withSafeAnimatedImages] Patched expo-image/ios/ImageView.swift with 16MB buffer cap, .common runLoopMode & 1.5x animated scale cap.'
           );
         }
       } catch (err) {

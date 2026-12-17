@@ -4,8 +4,8 @@ import type { PageImage } from '../../types/manga';
 import { isDefinitelyStaticImageUrl } from './readerMemory';
 
 const MIN_PRELOAD_COUNT = 1;
-const MAX_PRELOAD_COUNT = 2;
-const DEFAULT_PRELOAD_COUNT = 2;
+const MAX_PRELOAD_COUNT = 4;
+const DEFAULT_PRELOAD_COUNT = 3;
 const MAX_TRACKED_URLS = 600;
 
 export interface UsePagePreloaderOptions {

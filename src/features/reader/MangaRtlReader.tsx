@@ -42,7 +42,6 @@ import type { PageImage } from '../../types/manga';
 import { colors, layout, radii, spacing } from '../../theme/tokens';
 import type { CropBorderMode } from './WebtoonReader';
 import {
-  clearReaderImageMemoryCache,
   isDefinitelyStaticImageUrl,
   isLikelyAnimatedImageUrl,
   markAnimatedImageUrl,
@@ -115,6 +114,7 @@ interface ZoomableMangaPageProps {
   width: number;
   height: number;
   isActive: boolean;
+  isNearActive: boolean;
   isAppActive: boolean;
   resetToken: number;
   sharedHeaders?: Record<string, string>;
@@ -133,6 +133,7 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     width,
     height,
     isActive,
+    isNearActive,
     isAppActive,
     resetToken,
     sharedHeaders,
@@ -152,12 +153,12 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
     );
     const wasAnimatedMountedRef = useRef(false);
 
-    // Strict RAM policy: animated panels AND non-static URLs (.webp / extensionless)
-    // mount <Image> ONLY while active & foregrounded so off-screen animated pages
-    // never decode into iOS RAM before the user reaches them.
+    // Smooth + bounded RAM policy: mount animated / non-static pages within ±1 of
+    // the active page while foregrounded for hitch-free page turns, and unmount
+    // once 2+ pages away so SDAnimatedImageView releases its own frame buffer cleanly.
     const isStaticUrl = isDefinitelyStaticImageUrl(page.imageUrl);
     const shouldMountImage =
-      isAnimated || !isStaticUrl ? isActive && isAppActive : true;
+      isAnimated || !isStaticUrl ? isNearActive && isAppActive : true;
 
     const scale = useSharedValue(MIN_ZOOM);
     const savedScale = useSharedValue(MIN_ZOOM);
@@ -215,26 +216,15 @@ const ZoomableMangaPage = React.memo<ZoomableMangaPageProps>(
       setIsAnimated(isLikelyAnimatedImageUrl(page.imageUrl));
     }, [page.imageUrl]);
 
-    // When an animated page unmounts offscreen or on background, reset load state
-    // and flush SDWebImage's memory cache (throttled) to reclaim frame buffers.
+    // Reset load state when an animated page unmounts offscreen or on background
     useEffect(() => {
       if (isAnimated && shouldMountImage) {
         wasAnimatedMountedRef.current = true;
       } else if (wasAnimatedMountedRef.current) {
         wasAnimatedMountedRef.current = false;
         setIsLoaded(false);
-        clearReaderImageMemoryCache();
       }
     }, [isAnimated, shouldMountImage]);
-
-    useEffect(() => {
-      return () => {
-        if (wasAnimatedMountedRef.current) {
-          wasAnimatedMountedRef.current = false;
-          clearReaderImageMemoryCache();
-        }
-      };
-    }, [page.imageUrl]);
 
     const handleLoad = useCallback(
       (event: ImageLoadEventData) => {
@@ -859,6 +849,7 @@ export const MangaRtlReader = forwardRef<
             width={screenWidth}
             height={screenHeight}
             isActive={activePageIndex === item.page.index}
+            isNearActive={Math.abs(item.page.index - activePageIndex) <= 1}
             isAppActive={isAppActive}
             resetToken={zoomResetToken}
             sharedHeaders={headers}
@@ -910,9 +901,9 @@ export const MangaRtlReader = forwardRef<
           contentInsetAdjustmentBehavior="never"
           initialScrollIndex={clampedInitial}
           getItemLayout={getItemLayout}
-          windowSize={2}
-          initialNumToRender={1}
-          maxToRenderPerBatch={1}
+          windowSize={3}
+          initialNumToRender={2}
+          maxToRenderPerBatch={2}
           removeClippedSubviews={false}
           viewabilityConfig={viewabilityConfig}
           onViewableItemsChanged={onViewableItemsChanged}
