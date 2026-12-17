@@ -27,12 +27,20 @@ export {
   getManga,
   getMangaByKey,
   recalculateMangaChapterCounts,
+  resetMangaReadingProgress,
   setInLibrary,
+  setMangaNotes,
   setMangaPrivate,
   setMangaReadingMode,
   upsertManga,
 } from './mangaRepo';
 export type { UpsertMangaInput } from './mangaRepo';
+
+export { migrateMangaInDb } from './migrationRepo';
+export type {
+  MigrateMangaOptions,
+  MigrateMangaResult,
+} from './migrationRepo';
 
 export {
   createCategory,

@@ -121,6 +121,8 @@ export interface LibraryManga {
   isPrivate: boolean;
   /** Per-series reading mode override; falls back to ReaderSettings.defaultReadingMode */
   readingMode?: ReadingMode;
+  /** Optional user-authored notes attached to this manga */
+  notes?: string;
   categoryIds: string[];
   unreadCount: number;
   totalChapters: number;

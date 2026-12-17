@@ -7,6 +7,7 @@ import {
   Modal,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -44,6 +45,10 @@ import {
   AnimatedSegmentedControl,
   AnimatedSheet,
   LAYOUT_SPRING,
+  MangaNotesModal,
+  MangaOverflowMenu,
+  MangaWebViewModal,
+  MigrateMangaModal,
   SPRING_GENTLE,
   TIMING_FAST,
   type SegmentedOption,
@@ -56,7 +61,9 @@ import {
   makeChapterKey,
   makeMangaKey,
   markChapterRead,
+  markChaptersRead,
   markPreviousChaptersRead,
+  resetMangaReadingProgress,
   saveCookies,
   setChapterBookmarked,
   setInLibrary,
@@ -74,6 +81,7 @@ import {
 import { CloudflareRequiredError, getSourceById } from '../../../src/sources';
 import {
   useDownloadStore,
+  useHistoryStore,
   useLibraryStore,
   useVaultStore,
 } from '../../../src/store';
@@ -360,7 +368,10 @@ interface ChapterRowProps {
   transitionProgress: SharedValue<number>;
   downloadRecord?: DownloadedChapterRecord;
   accentColor: string;
+  selectionMode: boolean;
+  isSelected: boolean;
   onPress: (chapter: Chapter) => void;
+  onToggleSelect: (chapter: Chapter) => void;
   onPressDownload: (
     chapter: Chapter,
     record?: DownloadedChapterRecord,
@@ -374,7 +385,10 @@ const ChapterRow = React.memo<ChapterRowProps>(
     transitionProgress,
     downloadRecord,
     accentColor,
+    selectionMode,
+    isSelected,
     onPress,
+    onToggleSelect,
     onPressDownload,
     onOpenActions,
   }) => {
@@ -408,19 +422,42 @@ const ChapterRow = React.memo<ChapterRowProps>(
 
     return (
       <Animated.View style={rowTransitionStyle}>
-        <View style={styles.chapterRowContainer}>
+        <View
+          style={[
+            styles.chapterRowContainer,
+            selectionMode && isSelected && styles.chapterRowSelected,
+          ]}
+        >
           <AnimatedPressable
-            onPress={() => onPress(chapter)}
-            onLongPress={() => onOpenActions(chapter)}
+            onPress={() =>
+              selectionMode ? onToggleSelect(chapter) : onPress(chapter)
+            }
+            onLongPress={() => {
+              if (!selectionMode) {
+                onOpenActions(chapter);
+              }
+            }}
             delayLongPress={320}
             pressScale={0.985}
             pressOpacity={0.85}
-            haptic={isLocked ? 'none' : 'selection'}
+            haptic={isLocked && !selectionMode ? 'none' : 'selection'}
             longPressHaptic="light"
             style={styles.chapterRow}
             accessibilityRole="button"
+            accessibilityState={
+              selectionMode ? { selected: isSelected } : undefined
+            }
             accessibilityLabel={chapter.title}
           >
+            {selectionMode ? (
+              <Ionicons
+                name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                size={22}
+                color={isSelected ? accentColor : colors.textTertiary}
+                style={styles.selectionCheckbox}
+              />
+            ) : null}
+
             <View style={styles.chapterMain}>
               <View style={styles.chapterTitleLine}>
                 {isBookmarked ? (
@@ -485,7 +522,7 @@ const ChapterRow = React.memo<ChapterRowProps>(
             </View>
           </AnimatedPressable>
 
-          {!isLocked ? (
+          {!selectionMode && !isLocked ? (
             <AnimatedPressable
               onPress={() => onPressDownload(chapter, downloadRecord)}
               hitSlop={layout.hitSlop}
@@ -545,21 +582,23 @@ const ChapterRow = React.memo<ChapterRowProps>(
             </AnimatedPressable>
           ) : null}
 
-          <AnimatedPressable
-            onPress={() => onOpenActions(chapter)}
-            hitSlop={layout.hitSlop}
-            pressScale={0.88}
-            haptic="selection"
-            style={styles.chapterMoreButton}
-            accessibilityRole="button"
-            accessibilityLabel={`Actions for ${chapterLabel}`}
-          >
-            <Ionicons
-              name="ellipsis-vertical"
-              size={16}
-              color={colors.textTertiary}
-            />
-          </AnimatedPressable>
+          {!selectionMode ? (
+            <AnimatedPressable
+              onPress={() => onOpenActions(chapter)}
+              hitSlop={layout.hitSlop}
+              pressScale={0.88}
+              haptic="selection"
+              style={styles.chapterMoreButton}
+              accessibilityRole="button"
+              accessibilityLabel={`Actions for ${chapterLabel}`}
+            >
+              <Ionicons
+                name="ellipsis-vertical"
+                size={16}
+                color={colors.textTertiary}
+              />
+            </AnimatedPressable>
+          ) : null}
         </View>
       </Animated.View>
     );
@@ -603,6 +642,7 @@ export default function MangaDetailScreen() {
   const assignCategories = useLibraryStore((s) => s.assignCategories);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const moveToVault = useLibraryStore((s) => s.moveToVault);
+  const loadHistory = useHistoryStore((s) => s.loadHistory);
 
   const recordsByChapterKey = useDownloadStore((s) => s.recordsByChapterKey);
   const enqueueChapter = useDownloadStore((s) => s.enqueueChapter);
@@ -641,6 +681,15 @@ export default function MangaDetailScreen() {
   );
   const [batchDownloadSheetVisible, setBatchDownloadSheetVisible] =
     useState(false);
+
+  const [overflowMenuVisible, setOverflowMenuVisible] = useState(false);
+  const [notesModalVisible, setNotesModalVisible] = useState(false);
+  const [migrateModalVisible, setMigrateModalVisible] = useState(false);
+  const [webViewModalVisible, setWebViewModalVisible] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedChapterIds, setSelectedChapterIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [libraryModalVisible, setLibraryModalVisible] = useState(false);
   const [libraryModalInitialPrivate, setLibraryModalInitialPrivate] =
@@ -1088,13 +1137,111 @@ export default function MangaDetailScreen() {
   }, [toggleVaultView]);
 
   const handleOpenWebView = useCallback(() => {
-    if (!source) return;
-    setCfChallengeUrl(displayUrl || source.baseUrl);
-    pendingRetryRef.current = () => {
-      void fetchLive('refresh');
-    };
-    setCfModalVisible(true);
-  }, [source, displayUrl, fetchLive]);
+    if (!displayUrl && !source?.baseUrl) return;
+    setWebViewModalVisible(true);
+  }, [displayUrl, source]);
+
+  const handleShareManga = useCallback(async () => {
+    try {
+      const shareUrl = displayUrl || source?.baseUrl || '';
+      const message = shareUrl
+        ? `${displayTitle}\n${shareUrl}`
+        : displayTitle;
+      await Share.share({
+        title: displayTitle,
+        message,
+        url: shareUrl || undefined,
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  }, [displayTitle, displayUrl, source]);
+
+  const handleEnsureMangaPersisted = useCallback(async () => {
+    if (!sourceId || !mangaId) return;
+    await upsertManga(buildUpsertPayload());
+  }, [sourceId, mangaId, buildUpsertPayload]);
+
+  const handleNotesSaved = useCallback((nextNotes: string | undefined) => {
+    setStoredManga((prev) => (prev ? { ...prev, notes: nextNotes } : prev));
+  }, []);
+
+  const handleRequestResetProgress = useCallback(() => {
+    if (!mangaKey) return;
+    Alert.alert(
+      'Reset Reading Progress?',
+      `This will mark all chapters of "${displayTitle}" as unread and clear its reading history.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reset',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setActionBusy(true);
+              try {
+                await resetMangaReadingProgress(mangaKey);
+                const vaultOpen = useVaultStore.getState().isUnlocked;
+                setChapters((prev) =>
+                  prev.map((ch) => ({
+                    ...ch,
+                    isRead: false,
+                    lastPageRead: 0,
+                  })),
+                );
+                await Promise.all([
+                  loadLocalSnapshot(),
+                  loadHistory(false),
+                  vaultOpen ? loadHistory(true) : Promise.resolve(),
+                ]);
+                void Haptics.notificationAsync(
+                  Haptics.NotificationFeedbackType.Success,
+                );
+              } catch (err) {
+                Alert.alert(
+                  'Reset Failed',
+                  err instanceof Error
+                    ? err.message
+                    : 'Unable to reset reading progress.',
+                );
+              } finally {
+                setActionBusy(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }, [mangaKey, displayTitle, loadLocalSnapshot, loadHistory]);
+
+  const handleMenuToggleLibrary = useCallback(() => {
+    if (inLibrary) {
+      Alert.alert(
+        'Remove from Library?',
+        `Remove "${displayTitle}" from your ${
+          isPrivate ? 'Private Vault' : 'library'
+        }? Your chapter read status will remain saved.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: () => {
+              void handleRemoveFromLibrary();
+            },
+          },
+        ],
+      );
+    } else {
+      void openLibraryModal(false);
+    }
+  }, [
+    inLibrary,
+    displayTitle,
+    isPrivate,
+    handleRemoveFromLibrary,
+    openLibraryModal,
+  ]);
 
   const handleCookiesCaptured = useCallback(
     async (cookieString: string, userAgent?: string) => {
@@ -1573,7 +1720,165 @@ export default function MangaDetailScreen() {
 
   const accentTint = isPrivate ? colors.vault : colors.accent;
 
+  const handleEnterSelectionMode = useCallback(() => {
+    setSelectedChapterIds(new Set());
+    setSelectionMode(true);
+  }, []);
+
+  const handleExitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedChapterIds(new Set());
+  }, []);
+
+  const handleToggleSelectChapter = useCallback((chapter: Chapter) => {
+    setSelectedChapterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(chapter.id)) {
+        next.delete(chapter.id);
+      } else {
+        next.add(chapter.id);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllVisible = useCallback(() => {
+    setSelectedChapterIds((prev) => {
+      const allSelected =
+        visibleChapters.length > 0 &&
+        visibleChapters.every((ch) => prev.has(ch.id));
+      if (allSelected) {
+        return new Set();
+      }
+      return new Set(visibleChapters.map((ch) => ch.id));
+    });
+    void Haptics.selectionAsync();
+  }, [visibleChapters]);
+
+  const handleInvertSelection = useCallback(() => {
+    setSelectedChapterIds((prev) => {
+      const next = new Set<string>();
+      for (const ch of visibleChapters) {
+        if (!prev.has(ch.id)) {
+          next.add(ch.id);
+        }
+      }
+      return next;
+    });
+    void Haptics.selectionAsync();
+  }, [visibleChapters]);
+
+  const selectedChapters = useMemo(
+    () => chapters.filter((ch) => selectedChapterIds.has(ch.id)),
+    [chapters, selectedChapterIds],
+  );
+
+  const handleBulkMarkRead = useCallback(
+    async (isRead: boolean) => {
+      if (!sourceId || !mangaId || selectedChapters.length === 0) return;
+      const ids = selectedChapters.map((ch) => ch.id);
+      const idSet = new Set(ids);
+      setChapters((prev) =>
+        prev.map((ch) => (idSet.has(ch.id) ? { ...ch, isRead } : ch)),
+      );
+      await markChaptersRead(sourceId, mangaId, ids, isRead);
+      if (isRead) {
+        const maxNum = selectedChapters.reduce(
+          (max, ch) => (ch.chapterNumber > max ? ch.chapterNumber : max),
+          0,
+        );
+        if (maxNum > 0) {
+          void syncChapterCompletion(sourceId, mangaId, maxNum)
+            .then(() =>
+              getTracksForManga(sourceId, mangaId).then(setLinkedTracks),
+            )
+            .catch(() => {});
+        }
+      }
+      await loadLocalSnapshot();
+      handleExitSelectionMode();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    },
+    [
+      sourceId,
+      mangaId,
+      selectedChapters,
+      loadLocalSnapshot,
+      handleExitSelectionMode,
+    ],
+  );
+
+  const handleBulkToggleBookmark = useCallback(async () => {
+    if (!sourceId || !mangaId || selectedChapters.length === 0) return;
+    const allBookmarked = selectedChapters.every((ch) => ch.isBookmarked);
+    const nextBookmarked = !allBookmarked;
+    const idSet = new Set(selectedChapters.map((ch) => ch.id));
+    setChapters((prev) =>
+      prev.map((ch) =>
+        idSet.has(ch.id) ? { ...ch, isBookmarked: nextBookmarked } : ch,
+      ),
+    );
+    await Promise.all(
+      selectedChapters.map((ch) =>
+        setChapterBookmarked(sourceId, mangaId, ch.id, nextBookmarked),
+      ),
+    );
+    await loadLocalSnapshot();
+    handleExitSelectionMode();
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [
+    sourceId,
+    mangaId,
+    selectedChapters,
+    loadLocalSnapshot,
+    handleExitSelectionMode,
+  ]);
+
+  const handleBulkDownloadSelected = useCallback(() => {
+    if (!sourceId || !mangaId || selectedChapters.length === 0) return;
+    const downloadable = selectedChapters.filter((ch) => {
+      if (ch.isLocked) return false;
+      const rec = getRecordForChapter(ch.id);
+      if (
+        rec &&
+        (rec.status === 'completed' ||
+          rec.status === 'downloading' ||
+          rec.status === 'queued')
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (downloadable.length === 0) {
+      Alert.alert(
+        'Nothing to Download',
+        'All selected chapters are already downloaded, queued, or locked.',
+      );
+      return;
+    }
+    void enqueueChapters(downloadable.map(buildChapterDownloadInput));
+    handleExitSelectionMode();
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [
+    sourceId,
+    mangaId,
+    selectedChapters,
+    getRecordForChapter,
+    enqueueChapters,
+    buildChapterDownloadInput,
+    handleExitSelectionMode,
+  ]);
+
   const keyExtractor = useCallback((item: Chapter) => item.id, []);
+
+  const listExtraData = useMemo(
+    () => ({
+      recordsByChapterKey,
+      selectionMode,
+      selectedChapterIds,
+    }),
+    [recordsByChapterKey, selectionMode, selectedChapterIds],
+  );
 
   const renderChapter = useCallback(
     ({ item }: ListRenderItemInfo<Chapter>) => (
@@ -1582,7 +1887,10 @@ export default function MangaDetailScreen() {
         transitionProgress={chapterTransition}
         downloadRecord={getRecordForChapter(item.id)}
         accentColor={accentTint}
+        selectionMode={selectionMode}
+        isSelected={selectedChapterIds.has(item.id)}
         onPress={(ch) => openChapterInReader(ch)}
+        onToggleSelect={handleToggleSelectChapter}
         onPressDownload={handlePressChapterDownload}
         onOpenActions={handleOpenChapterActions}
       />
@@ -1591,7 +1899,10 @@ export default function MangaDetailScreen() {
       chapterTransition,
       getRecordForChapter,
       accentTint,
+      selectionMode,
+      selectedChapterIds,
       openChapterInReader,
+      handleToggleSelectChapter,
       handlePressChapterDownload,
       handleOpenChapterActions,
     ],
@@ -1689,16 +2000,16 @@ export default function MangaDetailScreen() {
           </AnimatedPressable>
 
           <AnimatedPressable
-            onPress={handleOpenWebView}
+            onPress={() => setOverflowMenuVisible(true)}
             hitSlop={layout.hitSlop}
             pressScale={0.9}
             haptic="selection"
             style={styles.navCircleButton}
             accessibilityRole="button"
-            accessibilityLabel="Open in WebView"
+            accessibilityLabel="More options"
           >
             <Ionicons
-              name="globe-outline"
+              name="ellipsis-horizontal"
               size={20}
               color={colors.textPrimary}
             />
@@ -2104,6 +2415,35 @@ export default function MangaDetailScreen() {
         </Animated.View>
       ) : null}
 
+      {/* Personal Notes Preview Card (shown when user has saved notes) */}
+      {storedManga?.notes ? (
+        <Animated.View layout={LAYOUT_SPRING} style={styles.notesCardWrap}>
+          <AnimatedPressable
+            onPress={() => setNotesModalVisible(true)}
+            pressScale={0.985}
+            haptic="selection"
+            style={styles.notesCard}
+            accessibilityRole="button"
+            accessibilityLabel="Edit personal notes"
+          >
+            <Ionicons
+              name="document-text-outline"
+              size={15}
+              color={accentTint}
+              style={styles.notesCardIcon}
+            />
+            <Text style={styles.notesCardText} numberOfLines={3}>
+              {storedManga.notes}
+            </Text>
+            <Ionicons
+              name="pencil-outline"
+              size={14}
+              color={colors.textTertiary}
+            />
+          </AnimatedPressable>
+        </Animated.View>
+      ) : null}
+
       {/* Inline Error Banner (if live refresh failed while showing cached chapters) */}
       {errorMessage ? (
         <Animated.View layout={LAYOUT_SPRING} style={styles.errorBanner}>
@@ -2324,13 +2664,15 @@ export default function MangaDetailScreen() {
 
       <FlatList
         data={visibleChapters}
-        extraData={recordsByChapterKey}
+        extraData={listExtraData}
         renderItem={renderChapter}
         keyExtractor={keyExtractor}
         ListHeaderComponent={headerElement}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom, spacing.xl) + spacing.xxl,
+          paddingBottom:
+            Math.max(insets.bottom, spacing.xl) +
+            (selectionMode ? 112 : spacing.xxl),
         }}
         ItemSeparatorComponent={ChapterDivider}
         ListEmptyComponent={
@@ -2358,6 +2700,222 @@ export default function MangaDetailScreen() {
             tintColor={colors.accent}
           />
         }
+      />
+
+      {/* Multi-Select Mode Floating Top & Bottom Bars */}
+      {selectionMode ? (
+        <>
+          <View
+            style={[
+              styles.selectionTopBar,
+              { paddingTop: insets.top + spacing.xs },
+            ]}
+          >
+            <BlurView
+              intensity={80}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={styles.selectionTopBarTint} />
+
+            <View style={styles.selectionTopBarInner}>
+              <AnimatedPressable
+                onPress={handleExitSelectionMode}
+                hitSlop={layout.hitSlop}
+                pressScale={0.92}
+                haptic="selection"
+                style={styles.selectionCancelBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel selection"
+              >
+                <Ionicons name="close" size={20} color={colors.textPrimary} />
+              </AnimatedPressable>
+
+              <Text style={styles.selectionCountText}>
+                {selectedChapterIds.size} selected
+              </Text>
+
+              <View style={styles.selectionTopActions}>
+                <AnimatedPressable
+                  onPress={handleSelectAllVisible}
+                  pressScale={0.94}
+                  haptic="selection"
+                  style={styles.selectionTopPill}
+                  accessibilityRole="button"
+                  accessibilityLabel="Select all chapters"
+                >
+                  <Text style={styles.selectionTopPillText}>
+                    {visibleChapters.length > 0 &&
+                    visibleChapters.every((ch) => selectedChapterIds.has(ch.id))
+                      ? 'None'
+                      : 'All'}
+                  </Text>
+                </AnimatedPressable>
+
+                <AnimatedPressable
+                  onPress={handleInvertSelection}
+                  pressScale={0.94}
+                  haptic="selection"
+                  style={styles.selectionTopPill}
+                  accessibilityRole="button"
+                  accessibilityLabel="Invert chapter selection"
+                >
+                  <Text style={styles.selectionTopPillText}>Invert</Text>
+                </AnimatedPressable>
+              </View>
+            </View>
+          </View>
+
+          <View
+            style={[
+              styles.selectionBottomBar,
+              { bottom: Math.max(insets.bottom, spacing.md) },
+            ]}
+          >
+            <BlurView
+              intensity={85}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={styles.selectionBottomBarTint} />
+
+            <View style={styles.selectionBottomActions}>
+              <AnimatedPressable
+                onPress={() => void handleBulkMarkRead(true)}
+                disabled={selectedChapterIds.size === 0}
+                pressScale={0.92}
+                haptic="selection"
+                style={[
+                  styles.selectionActionBtn,
+                  selectedChapterIds.size === 0 && styles.selectionActionDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Mark selected chapters read"
+              >
+                <Ionicons
+                  name="checkmark-done-outline"
+                  size={20}
+                  color={colors.textPrimary}
+                />
+                <Text style={styles.selectionActionLabel}>Read</Text>
+              </AnimatedPressable>
+
+              <AnimatedPressable
+                onPress={() => void handleBulkMarkRead(false)}
+                disabled={selectedChapterIds.size === 0}
+                pressScale={0.92}
+                haptic="selection"
+                style={[
+                  styles.selectionActionBtn,
+                  selectedChapterIds.size === 0 && styles.selectionActionDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Mark selected chapters unread"
+              >
+                <Ionicons
+                  name="eye-off-outline"
+                  size={20}
+                  color={colors.textPrimary}
+                />
+                <Text style={styles.selectionActionLabel}>Unread</Text>
+              </AnimatedPressable>
+
+              <AnimatedPressable
+                onPress={() => void handleBulkToggleBookmark()}
+                disabled={selectedChapterIds.size === 0}
+                pressScale={0.92}
+                haptic="selection"
+                style={[
+                  styles.selectionActionBtn,
+                  selectedChapterIds.size === 0 && styles.selectionActionDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Bookmark selected chapters"
+              >
+                <Ionicons
+                  name="bookmark-outline"
+                  size={20}
+                  color={colors.textPrimary}
+                />
+                <Text style={styles.selectionActionLabel}>Bookmark</Text>
+              </AnimatedPressable>
+
+              <AnimatedPressable
+                onPress={handleBulkDownloadSelected}
+                disabled={selectedChapterIds.size === 0}
+                pressScale={0.92}
+                haptic="light"
+                style={[
+                  styles.selectionActionBtn,
+                  selectedChapterIds.size === 0 && styles.selectionActionDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Download selected chapters"
+              >
+                <Ionicons
+                  name="arrow-down-circle-outline"
+                  size={20}
+                  color={accentTint}
+                />
+                <Text style={[styles.selectionActionLabel, { color: accentTint }]}>
+                  Download
+                </Text>
+              </AnimatedPressable>
+            </View>
+          </View>
+        </>
+      ) : null}
+
+      {/* Top-Right Glassmorphic Overflow Menu */}
+      <MangaOverflowMenu
+        visible={overflowMenuVisible}
+        onClose={() => setOverflowMenuVisible(false)}
+        anchorTop={insets.top + spacing.xs + 42}
+        inLibrary={inLibrary}
+        hasNotes={Boolean(storedManga?.notes?.trim())}
+        accentColor={accentTint}
+        onSelect={handleEnterSelectionMode}
+        onShare={() => void handleShareManga()}
+        onEditCategory={() => void openLibraryModal(inLibrary ? isPrivate : false)}
+        onNotes={() => setNotesModalVisible(true)}
+        onMigrate={() => setMigrateModalVisible(true)}
+        onRefresh={() => void fetchLive('refresh')}
+        onResetProgress={handleRequestResetProgress}
+        onToggleLibrary={handleMenuToggleLibrary}
+        onOpenWebView={handleOpenWebView}
+      />
+
+      {/* Personal Notes Modal */}
+      <MangaNotesModal
+        visible={notesModalVisible}
+        mangaKey={mangaKey}
+        mangaTitle={displayTitle}
+        initialNotes={storedManga?.notes ?? ''}
+        isPrivate={isPrivate}
+        onEnsurePersisted={handleEnsureMangaPersisted}
+        onSaved={handleNotesSaved}
+        onClose={() => setNotesModalVisible(false)}
+      />
+
+      {/* Cross-Source Migration Modal */}
+      <MigrateMangaModal
+        visible={migrateModalVisible}
+        sourceId={sourceId}
+        mangaId={mangaId}
+        mangaKey={mangaKey}
+        title={displayTitle}
+        coverUrl={displayCover || undefined}
+        inLibrary={inLibrary}
+        isPrivate={isPrivate}
+        onClose={() => setMigrateModalVisible(false)}
+      />
+
+      {/* In-App Browser WebView Modal */}
+      <MangaWebViewModal
+        visible={webViewModalVisible}
+        url={displayUrl || source?.baseUrl || ''}
+        title={displayTitle}
+        onClose={() => setWebViewModalVisible(false)}
       />
 
       {/* Full-Screen Pinch-to-Zoom Cover Viewer */}
@@ -3606,5 +4164,128 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: colors.textSecondary,
+  },
+  notesCardWrap: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  notesCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    borderRadius: radii.md,
+    backgroundColor: colors.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.border,
+  },
+  notesCardIcon: {
+    marginTop: 2,
+  },
+  notesCardText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  chapterRowSelected: {
+    backgroundColor: 'rgba(91, 141, 239, 0.12)',
+  },
+  selectionCheckbox: {
+    marginRight: 2,
+  },
+  selectionTopBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    overflow: 'hidden',
+    borderBottomWidth: layout.hairline,
+    borderBottomColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  selectionTopBarTint: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(18, 18, 22, 0.78)',
+  },
+  selectionTopBarInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    gap: spacing.sm,
+  },
+  selectionCancelBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectionCountText: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  selectionTopActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+  },
+  selectionTopPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  selectionTopPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  selectionBottomBar: {
+    position: 'absolute',
+    left: spacing.md,
+    right: spacing.md,
+    borderRadius: radii.xl,
+    overflow: 'hidden',
+    borderWidth: layout.hairline,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.55,
+    shadowRadius: 20,
+    elevation: 16,
+  },
+  selectionBottomBarTint: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(22, 22, 28, 0.84)',
+  },
+  selectionBottomActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingVertical: spacing.sm + 2,
+    paddingHorizontal: spacing.sm,
+  },
+  selectionActionBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 4,
+  },
+  selectionActionDisabled: {
+    opacity: 0.35,
+  },
+  selectionActionLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
 });

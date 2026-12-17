@@ -10,7 +10,7 @@
     "backgroundColor": "#000000",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.shiori.ios",
+      "bundleIdentifier": "com.mihon.ios",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Shiori uses Face ID to unlock your Private Library and Private History.",
         "ITSAppUsesNonExemptEncryption": false

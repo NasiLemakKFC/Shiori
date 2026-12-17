@@ -44,6 +44,7 @@ export const CREATE_TABLE_STATEMENTS: readonly string[] = [
     in_library INTEGER NOT NULL DEFAULT 0,
     is_private INTEGER NOT NULL DEFAULT 0,
     reading_mode TEXT,
+    notes TEXT,
     unread_count INTEGER NOT NULL DEFAULT 0,
     total_chapters INTEGER NOT NULL DEFAULT 0,
     last_read_chapter_id TEXT,
@@ -235,6 +236,12 @@ export async function initializeSchema(db: SQLiteExecutor): Promise<void> {
   }
   for (const statement of CREATE_TABLE_STATEMENTS) {
     await db.execAsync(statement);
+  }
+  // Idempotent schema migrations for existing databases
+  try {
+    await db.execAsync('ALTER TABLE manga ADD COLUMN notes TEXT;');
+  } catch {
+    // Column already exists on freshly created or previously migrated databases
   }
   for (const statement of CREATE_INDEX_STATEMENTS) {
     await db.execAsync(statement);

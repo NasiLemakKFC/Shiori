@@ -3,7 +3,12 @@ import type {
   MangaStatus,
   ReadingMode,
 } from '../types/manga';
-import { getDb, runInTransaction, type SQLiteTransactionExecutor } from './client';
+import {
+  checkpointDbAsync,
+  getDb,
+  runInTransaction,
+  type SQLiteTransactionExecutor,
+} from './client';
 import { extractSourceMangaId, makeMangaKey } from './keys';
 
 interface MangaRow {
@@ -21,6 +26,7 @@ interface MangaRow {
   in_library: number;
   is_private: number;
   reading_mode: string | null;
+  notes: string | null;
   unread_count: number;
   total_chapters: number;
   last_read_chapter_id: string | null;
@@ -104,6 +110,7 @@ function mapMangaRow(row: MangaRow, categoryIds: string[] = []): LibraryManga {
     inLibrary: row.in_library === 1,
     isPrivate: row.is_private === 1,
     readingMode: parseReadingMode(row.reading_mode),
+    notes: row.notes ?? undefined,
     categoryIds,
     unreadCount: row.unread_count ?? 0,
     totalChapters: row.total_chapters ?? 0,
@@ -531,4 +538,52 @@ export async function recalculateMangaChapterCounts(
     'UPDATE manga SET total_chapters = ?, unread_count = ? WHERE id = ?',
     [stats?.total ?? 0, stats?.unread ?? 0, mangaKey],
   );
+}
+
+/**
+ * Sets or clears per-manga user notes. Empty/whitespace-only strings are stored as NULL.
+ */
+export async function setMangaNotes(
+  mangaIdOrKey: string,
+  notes: string,
+): Promise<void> {
+  const db = await getDb();
+  const trimmed = notes.trim();
+  const value = trimmed.length > 0 ? trimmed : null;
+  await db.runAsync('UPDATE manga SET notes = ? WHERE id = ?', [
+    value,
+    mangaIdOrKey,
+  ]);
+  await checkpointDbAsync();
+}
+
+/**
+ * Resets all reading progress for a manga atomically:
+ * - Marks all chapters unread and resets `last_page_read` to 0
+ * - Clears `last_read_chapter_id`, `last_read_chapter_number`, `last_read_at`, and resets `unread_count = total_chapters`
+ * - Deletes all `reading_history` rows for the manga
+ */
+export async function resetMangaReadingProgress(
+  mangaIdOrKey: string,
+): Promise<void> {
+  const db = await getDb();
+  await runInTransaction(db, async (txn) => {
+    await txn.runAsync(
+      'UPDATE chapters SET is_read = 0, last_page_read = 0 WHERE manga_id = ?',
+      [mangaIdOrKey],
+    );
+    await txn.runAsync(
+      `UPDATE manga
+       SET last_read_chapter_id = NULL,
+           last_read_chapter_number = NULL,
+           last_read_at = NULL,
+           unread_count = total_chapters
+       WHERE id = ?`,
+      [mangaIdOrKey],
+    );
+    await txn.runAsync('DELETE FROM reading_history WHERE manga_id = ?', [
+      mangaIdOrKey,
+    ]);
+  });
+  await checkpointDbAsync();
 }
